@@ -16,6 +16,7 @@
 #   VarCM_tw        : + low-noise score consistency (LAMBDA_TW)          VarCM_ctrl        : same fine-tuning, without it
 #   VarDynCM_h      : future-observation gradient + h-transform constraint + gradient dropout + spin-up consistency
 #   VarDynCM_gridctrl: same fine-tuning, without them
+#   VarCM_sim / VarDynCM_sim: same fine-tuning on fresh simulated trajectories (SIM_TRAIN), val/test independent
 methods:
   FM:
     generative: true
@@ -412,6 +413,40 @@ methods:
       GP:
         notebook: Notebook_consistency_model_VarDynCM_spde.ipynb
         log_dir: logs_VarDynCM_crps_spde_grad_gridctrl
+  VarCM_sim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 80
+      COND_MODE: grad
+      RUN_TAG: _sim
+      WARM_FROM: logs_VarCM_crps2_spde_grad_scratch2
+      SELECT_BY_VAL: true
+      SHORT_CRPS: true
+      SAVE_STUDENT: true
+      EVAL_TAG: _student
+      SIM_TRAIN: true
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarCM_spde.ipynb
+        log_dir: logs_VarCM_crps2_spde_grad_sim
+  VarDynCM_sim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 60
+      COND_MODE: grad
+      LAMBDA_SELF: 0.1
+      GRID_REFINE: *id001
+      RUN_TAG: _sim
+      WARM_FROM: logs_VarDynCM_crps_spde_grad_grid
+      SELECT_BY_VAL: true
+      FRAME_GRID: true
+      SIM_TRAIN: true
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarDynCM_spde.ipynb
+        log_dir: logs_VarDynCM_crps_spde_grad_sim
 xp_notebook_dir:
   GP: Notebooks_GP
   SIC: Notebooks_SIC

@@ -58,12 +58,20 @@
    "note": "evaluation of VarDynCM_h (training done in gp_vardyncm_h; its metrics failed on a methods.yaml key)"
   },
   {
-   "id": "gp_vardyncm_gridctrl",
+   "id": "gp_varcm_sim",
+   "lane": 1,
+   "time": "08:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method VarCM_sim --reset && python run_training.py --xp GP --method VarCM_sim --reset && python run_metrics.py --xp GP --method VarCM_sim --set GP_DIAG=True --out-tag _diag",
+   "note": "VarCM fine-tuned on fresh simulated trajectories (80 ep.), val/test on independent trajectories + diagnostics"
+  },
+  {
+   "id": "gp_vardyncm_sim",
    "lane": 2,
    "time": "08:00:00",
    "gate": "status == 'ok'",
-   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method VarDynCM_gridctrl --reset && python run_training.py --xp GP --method VarDynCM_gridctrl --reset && python run_metrics.py --xp GP --method VarDynCM_gridctrl --set GP_DIAG=True --out-tag _diag",
-   "note": "control: same fine-tuning without them"
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method VarDynCM_sim --reset && python run_training.py --xp GP --method VarDynCM_sim --reset && python run_metrics.py --xp GP --method VarDynCM_sim --set GP_DIAG=True --out-tag _diag",
+   "note": "DynVarCM fine-tuned on fresh simulated trajectories (60 ep.), val/test on independent trajectories + diagnostics"
   }
  ]
 }

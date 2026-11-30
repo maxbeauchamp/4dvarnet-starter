@@ -282,3 +282,60 @@ class SPDEDataModule(pl.LightningDataModule):
         m, s = self.norm_stats()
         to_t = lambda arr: torch.tensor((arr - m) / s, dtype=dtype, device=device).unsqueeze(0)
         return to_t(self.y), to_t(self.x), to_t(self.oi)
+
+
+# ---------------------------------------------------------------------------
+# Training on fresh trajectories of the generating SPDE (no train/test overlap)
+# ---------------------------------------------------------------------------
+class SPDESimDataModule(SPDEDataModule):
+    """SPDE benchmark with independent trajectories.
+
+    * train: windows drawn from ``n_traj`` trajectories simulated with the generating scheme of ``path``
+      (seeds ``seed_bank + k``); each epoch draws ``epoch_windows`` new windows at random (as many optimisation
+      steps per epoch as the single-trajectory split), so the network never sees the same window twice in practice;
+    * val:  an independent trajectory (``<path>_val.nc``, seed 2028), every ``eval_stride``-th window;
+    * test: an independent trajectory (``<path>_indep.nc``, seed 2027, the one of the GP diagnostics).
+    Normalisation statistics are those of the original file (``path``), so checkpoints trained on it stay valid.
+    After setup, ``x``, ``y`` and ``oi`` refer to the test trajectory (``oi`` = 0: no OI on simulated data).
+    """
+
+    def __init__(self, path: str, n_traj: int = 30, traj_T: int = 300, seed_bank: int = 10_000,
+                 epoch_windows: int = 210, eval_stride: int = 6, **kw) -> None:
+        super().__init__(path, **kw)
+        self.n_traj, self.traj_T, self.seed_bank = n_traj, traj_T, seed_bank
+        self.epoch_windows, self.eval_stride = epoch_windows, eval_stride
+
+    def setup(self, stage: str = "test") -> None:
+        if self.train_ds is not None and getattr(self, "_sim_ready", False):
+            return
+        super().setup(stage)                       # original file: norm stats, window size
+        from src.spde_sim import SPDESimulator
+        sim = SPDESimulator(self.path)
+        ws = self.window_size
+        post_fn = self._make_post_fn()
+        bank = [sim.trajectory(self.traj_T, self.seed_bank + k) for k in range(self.n_traj)]
+        bx = np.concatenate([b[0] for b in bank]).astype(np.float32)
+        by = np.concatenate([b[1] for b in bank]).astype(np.float32)
+        starts = [k * self.traj_T + s for k in range(self.n_traj) for s in range(self.traj_T - ws + 1)]
+        self.train_ds = SPDEDataset(by, bx, starts, ws, postpro_fn=post_fn)
+
+        def load(tag, seed):
+            f = sim.write(self.path.replace(".nc", f"_{tag}.nc"), T=self.traj_T, seed=seed)
+            d = xr.open_dataset(f)
+            out = d["x"].values.astype(np.float32), d["y"].values.astype(np.float32)
+            d.close()
+            return out
+        vx, vy = load("val", 2028)
+        tx, ty = load("indep", 2027)
+        ev = list(range(0, self.traj_T - ws + 1, self.eval_stride))
+        self.val_ds = SPDEDataset(vy, vx, ev, ws, postpro_fn=post_fn)
+        self.test_ds = SPDEDataset(ty, tx, ev, ws, postpro_fn=post_fn)
+        self.x, self.y, self.oi = tx, ty, np.zeros_like(tx)
+        self._sim_ready = True
+        print(f"[SPDESimDataModule] train: {self.n_traj} trajectories x {self.traj_T} steps = {len(starts)} windows "
+              f"({self.epoch_windows} per epoch); val/test: independent trajectories, {len(ev)} windows each")
+
+    def train_dataloader(self) -> torch.utils.data.DataLoader:
+        sampler = torch.utils.data.RandomSampler(self.train_ds, replacement=False,
+                                                 num_samples=min(self.epoch_windows, len(self.train_ds)))
+        return torch.utils.data.DataLoader(self.train_ds, sampler=sampler, **self.dl_kw)
