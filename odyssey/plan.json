@@ -8,6 +8,22 @@
    "gate": "status == 'ok'",
    "cmd": "python -c \"import torch;print(torch.cuda.get_device_name(0))\" && ls data && cd consistency/sbatch_submission && python run_metrics.py --xp GP --method CMT --out-tag _check",
    "note": "checks the environment, the data and one checkpoint (GP CM, Table 2) from the devs worktree"
+  },
+  {
+   "id": "gp_diag_varcm",
+   "lane": 1,
+   "time": "03:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && python run_metrics.py --xp GP --method VarCM_scratch2_student --set GP_DIAG=True --out-tag _diag && head -50 results/GP/diag_*VarCM*.csv",
+   "note": "GP: VarCM gradient conditioning vs the exact model (Tweedie alignment, transitions, impulse responses) + leak-free scores on an independent trajectory"
+  },
+  {
+   "id": "gp_diag_dynvarcm",
+   "lane": 2,
+   "time": "03:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && python run_metrics.py --xp GP --method VarDynCM_grid --set GP_DIAG=True --out-tag _diag && head -50 results/GP/diag_*DynVarCM*.csv",
+   "note": "GP: DynVarCM gradient conditioning vs the exact model (Tweedie alignment, transitions, impulse responses) + leak-free scores on an independent trajectory"
   }
  ]
 }
