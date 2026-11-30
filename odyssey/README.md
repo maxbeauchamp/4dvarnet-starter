@@ -3,7 +3,7 @@
 ```
 Mac (SSH key for `mee`, GitHub)                                Odyssey (/Odyssey/private/m19beauc)
   pilot.py submit <id> / tick                                    login node
-    ├─ ssh: git fetch + merge --ff-only (SYNC_MODE=git) ─────▶   4dvarnet-starter-devs (git worktree of the branch;
+    ├─ ssh: git fetch + merge --ff-only (SYNC_MODE=git) ─────▶   consistency_models (git worktree of    the branch;
     │                                                              data/ and the checkpoints logs_* are untracked)
     ├─ sbatch odyssey/job.sbatch (ONE job per lane) ─────────▶   GPU node: run_step.py --cmd "..."
     ├─ squeue / sacct ◀─────────────────────────────────────     runs/<run_id>/{run.json, metrics.json, log.txt}

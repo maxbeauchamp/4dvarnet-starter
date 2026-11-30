@@ -25,4 +25,4 @@ python run_metrics.py  --xp SSH_GF --method CMT_aug --set NSTEPS_EVAL=5 --out-ta
 ```
 
 On Odyssey the runs go through the pilot (`../odyssey/`, run from the Mac): one Slurm job per lane, the Odyssey
-working copy is the git worktree `4dvarnet-starter-devs` (fast-forwarded at each submission).
+working copy is the git worktree `/Odyssey/private/m19beauc/consistency_models` (fast-forwarded at each submission).
