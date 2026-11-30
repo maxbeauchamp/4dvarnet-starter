@@ -235,6 +235,14 @@ def _compute_physical_grad_J(
         .abs().argmin(dim=1)
     ]  # (B,) — each t rounded to nearest physical frame time
 
+    # VARDYNCM_GRAD_TARGET=future: gradient of the misfit to the NEXT frame's observations (the information the
+    # transition x_k -> x_{k+1} needs: Doob h-transform direction grad log p(y_{k+1} | .), evaluated at x_k), without
+    # the prior term. Default ("current"): misfit to the current frame + prior (submitted VarDynCM).
+    future = os.environ.get("VARDYNCM_GRAD_TARGET", "current") == "future"
+    if future:
+        step = float(spinup_boundary) / max(C_y - 1, 1)
+        has_next = (t_snap - step) > -1e-6
+        t_snap = (t_snap - step).clamp(min=0.0)
     with torch.enable_grad():
         Jo   = obs_cost(xl_Jo.to(cost_dtype), y_f.to(cost_dtype), t_snap.to(cost_dtype))
         g_Jo = torch.autograd.grad(Jo.float(), xl_Jo, create_graph=False, allow_unused=True)[0]
@@ -251,6 +259,9 @@ def _compute_physical_grad_J(
 
     g_Jo = g_Jo.detach()
     g_Jb = g_Jb.detach()
+    if future:
+        g_Jo = g_Jo * has_next.view(-1, 1, 1, 1).to(g_Jo.dtype)
+        return (g_Jo / g_Jo.std().clamp(min=1e-8)).to(dtype=x.dtype)
     _sig = float(os.environ.get("VARDYNCM_GRAD_SMOOTH", "0") or 0)
     if _sig > 0:   # (rebuttal) B^{1/2}-like preconditioning: Gaussian smoothing of the (track-supported) obs gradient
         g_Jo = _gauss_blur(g_Jo.float(), _sig).to(g_Jo.dtype)
@@ -258,6 +269,23 @@ def _compute_physical_grad_J(
         g_Jo / g_Jo.std().clamp(min=1e-8)
         + g_Jb / g_Jb.std().clamp(min=1e-8)
     ).to(dtype=x.dtype)
+
+
+# ── h-transform kernel (constraint of the physical jumps) ─────────────────────
+class HKernel(nn.Module):
+    """Symmetric positive semi-definite convolution K = W^T W (learned model-error covariance Q, up to dt):
+    the gradient input G must change the physical jump by -K G (Doob h-transform / optimal nudging,
+    g(x, G) - g(x, 0) = -dt Q grad log h to first order)."""
+    def __init__(self, size: int = 15):
+        super().__init__()
+        r = torch.arange(size) - size // 2
+        w = torch.exp(-(r[None] ** 2 + r[:, None] ** 2) / (2 * (size / 6) ** 2))
+        self.w = nn.Parameter((0.1 * w / w.sum()).view(1, 1, size, size))
+        self.pad = size // 2
+
+    def forward(self, G: Tensor) -> Tensor:
+        w = self.w.to(G.dtype)
+        return F.conv_transpose2d(F.conv2d(G, w, padding=self.pad), w, padding=self.pad)
 
 
 # ── Forward wrapper with variational gradient conditioning ────────────────────
@@ -274,6 +302,8 @@ def _fwd(
     prior_cost:       Optional[nn.Module]    = None,
     lambda_reg:       Optional[nn.Parameter] = None,
     conditioning_mode: str                   = "none",
+    grad_scale:       Optional[Tensor]       = None,   # (B,) multiplies the gradient input (0: jump without it)
+    return_grad:      bool                   = False,
     **kw,
 ) -> Tensor:
     """
@@ -333,8 +363,11 @@ def _fwd(
     c_skip = is_sp * c_skip_sp + (1 - is_sp) * c_skip_ph
     c_out  = is_sp * c_out_sp  + (1 - is_sp) * c_out_ph
 
+    if grad_scale is not None and grad_cond is not None:
+        grad_cond = grad_cond * grad_scale.view(-1, 1, 1, 1).to(grad_cond.dtype)
     model_out = model(x, y, t, t_prime, grad_cond=grad_cond, **kw)
-    return c_skip * x + c_out * model_out
+    out = c_skip * x + c_out * model_out
+    return (out, grad_cond) if return_grad else out
 
 
 # ── Training ──────────────────────────────────────────────────────────────────
@@ -523,8 +556,17 @@ class VarDynCMCRPSTraining(VarDynCMTraining):
 
     def __init__(self, crps_members: int = 8, crps_lags=(1, 2, 4, 8), crps_w_inc: float = 1.0,
                  lambda_semi: float = 1.0, lambda_traj: float = 1.0, w_ic: float = 0.0,
-                 grid_refine: tuple = (), augment: bool = False, **kw):
+                 grid_refine: tuple = (), augment: bool = False,
+                 lambda_h: float = 0.0, grad_drop: float = 0.0, lambda_sp_tw: float = 0.0, sp_tw_taumax: float = 0.2,
+                 **kw):
         super().__init__(**kw)
+        # lambda_h    : h-transform constraint of the physical jumps, | g(x, G) - g(x, 0) + K G |^2 with K = W^T W
+        #               learned (obs_cost.hkernel); needs a gradient input (conditioning_mode grad / obs+grad)
+        # grad_drop   : probability of a null gradient input during the rollout (g(x, 0) stays a prior transition)
+        # lambda_sp_tw: low-noise consistency of the spin-up: the jump to the initial condition from
+        #               tau sigma_max z + (1-tau) IC, tau <= sp_tw_taumax, regresses on IC (Tweedie denoiser)
+        self.lambda_h, self.grad_drop = lambda_h, grad_drop
+        self.lambda_sp_tw, self.sp_tw_taumax = lambda_sp_tw, sp_tw_taumax
         self.crps_members, self.crps_lags, self.crps_w_inc = crps_members, crps_lags, crps_w_inc
         self.lambda_semi, self.lambda_traj = lambda_semi, lambda_traj
         # (rebuttal) extra weight on the CRPS of the first frame (initial condition): frame by frame, the spread
@@ -550,9 +592,14 @@ class VarDynCMCRPSTraining(VarDynCMTraining):
         frame_t[-1] = max(frame_t[-1], 1e-8)
         tvec = lambda v: torch.full((B,), float(v), device=dev, dtype=x.dtype)
 
-        def fwd(m, inp, tc, tn):
+        gs = None
+        if self.grad_drop > 0 and student.training:
+            gs = (torch.rand(B, device=dev) >= self.grad_drop).to(x.dtype)
+
+        def fwd(m, inp, tc, tn, scale=None, **extra):
             return _fwd(m, inp, yr, tvec(tc), tvec(tn), sb, obs_cost=obs_cost, prior_cost=prior_cost,
-                        lambda_reg=lambda_reg, conditioning_mode=self.conditioning_mode, **kwargs)
+                        lambda_reg=lambda_reg, conditioning_mode=self.conditioning_mode,
+                        grad_scale=gs if scale is None else scale, **extra, **kwargs)
 
         def semi(u, ta, tb, pred):
             tm = tb + (ta - tb) * float(torch.rand(()))
@@ -610,10 +657,34 @@ class VarDynCMCRPSTraining(VarDynCMTraining):
         else:
             l_ae = x.new_zeros(())
 
+        l_extra = x.new_zeros(())
+        if self.lambda_h > 0:
+            hk = getattr(obs_cost, "hkernel", None)
+            if hk is None:
+                raise ValueError("lambda_h > 0 needs obs_cost.hkernel (HKernel)")
+            k = int(torch.randint(C - 1, (1,)).item())                 # one physical jump of the rollout
+            u_k = frames[k].detach()
+            ones, zeros = torch.ones(B, device=dev, dtype=x.dtype), torch.zeros(B, device=dev, dtype=x.dtype)
+            g_on, G = fwd(student, u_k, frame_t[k], frame_t[k + 1], scale=ones, return_grad=True)
+            g_off = fwd(student, u_k, frame_t[k], frame_t[k + 1], scale=zeros)
+            G = G[:, -1:].detach()                                     # gradient channel
+            l_extra = l_extra + self.lambda_h * ((g_on - g_off) + hk(G)).pow(2).mean()
+        if self.lambda_sp_tw > 0:
+            tau = self.sp_tw_taumax * torch.rand(B0, device=dev, dtype=x.dtype).clamp(min=0.05)
+            IC = x[:, :1]
+            x_sp = tau.view(B0, 1, 1, 1) * self.sigma_max * torch.randn_like(IC) + (1 - tau.view(B0, 1, 1, 1)) * IC
+            t_sp = sb + tau * (1 - sb)
+            pred = _fwd(student, x_sp, y, t_sp, torch.full_like(t_sp, sb), sb, obs_cost=obs_cost,
+                        prior_cost=prior_cost, lambda_reg=lambda_reg, conditioning_mode=self.conditioning_mode,
+                        **kwargs)
+            unobs0 = (torch.isnan(y[:, :1]) & torch.isfinite(IC)).to(x.dtype)
+            l_extra = l_extra + self.lambda_sp_tw * (((pred - torch.nan_to_num(IC)) ** 2) * unobs0).sum() \
+                / unobs0.sum().clamp(min=1.0)
         loss = (self.lambda_semi * l_semi + self.lambda_traj * l_traj
-                + self.lambda_obs * l_obs + self.lambda_ae * l_ae)
+                + self.lambda_obs * l_obs + self.lambda_ae * l_ae + l_extra)
         times = torch.tensor([1.0] + frame_t, device=dev)
-        return VarDynCMOutput(loss, l_semi, x.new_zeros(()), l_traj, l_obs, l_ae, self.final_timesteps, times)
+        # loss_IC slot (unused by the CRPS objective) carries the constraint terms for logging (L_IC)
+        return VarDynCMOutput(loss, l_semi, l_extra, l_traj, l_obs, l_ae, self.final_timesteps, times)
 
 
 # ── Sampling ─────────────────────────────────────────────────────────────────

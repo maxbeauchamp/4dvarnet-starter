@@ -12,6 +12,10 @@
 # relative to Notebooks_<XP>/; params: papermill overrides (method level, then xp level).
 # 4dvarnet_lstm: GP and SSH rows of the paper use the UNet solver (SOLVER_TYPE=unet, logs_4dvarnet_unet*), SIC the LSTM.
 
+# Gradient-consistency study (GP, after the ICLR rebuttal): fine-tuning of VarCM_scratch2_student / VarDynCM_grid
+#   VarCM_tw        : + low-noise score consistency (LAMBDA_TW)          VarCM_ctrl        : same fine-tuning, without it
+#   VarDynCM_h      : future-observation gradient + h-transform constraint + gradient dropout + spin-up consistency
+#   VarDynCM_gridctrl: same fine-tuning, without them
 methods:
   FM:
     generative: true
@@ -124,7 +128,7 @@ methods:
       MAX_EPOCHS: 40
       COND_MODE: grad
       LAMBDA_SELF: 0.1
-      GRID_REFINE:
+      GRID_REFINE: &id001
       - 1
       - 2
       - 3
@@ -339,6 +343,71 @@ methods:
         log_dir: logs_VarDynCM_crps_sic_grad_grid
         params:
           MAX_TIME: 00:03:00:00
+  VarCM_tw:
+    generative: true
+    params:
+      MAX_EPOCHS: 60
+      COND_MODE: grad
+      RUN_TAG: _tw
+      WARM_FROM: logs_VarCM_crps2_spde_grad_scratch2
+      SELECT_BY_VAL: true
+      SHORT_CRPS: true
+      SAVE_STUDENT: true
+      EVAL_TAG: _student
+      LAMBDA_TW: 1.0
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarCM_spde.ipynb
+        log_dir: logs_VarCM_crps2_spde_grad_tw
+  VarCM_ctrl:
+    generative: true
+    params:
+      MAX_EPOCHS: 60
+      COND_MODE: grad
+      RUN_TAG: _ctrl
+      WARM_FROM: logs_VarCM_crps2_spde_grad_scratch2
+      SELECT_BY_VAL: true
+      SHORT_CRPS: true
+      SAVE_STUDENT: true
+      EVAL_TAG: _student
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarCM_spde.ipynb
+        log_dir: logs_VarCM_crps2_spde_grad_ctrl
+  VarDynCM_h:
+    generative: true
+    params:
+      MAX_EPOCHS: 40
+      COND_MODE: grad
+      LAMBDA_SELF: 0.1
+      GRID_REFINE: *id001
+      RUN_TAG: _h
+      WARM_FROM: logs_VarDynCM_crps_spde_grad_grid
+      SELECT_BY_VAL: true
+      FRAME_GRID: true
+      GRAD_TARGET: future
+      LAMBDA_H: 1.0
+      GRAD_DROP: 0.2
+      LAMBDA_SP_TW: 1.0
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarDynCM_spde.ipynb
+        log_dir: logs_VarDynCM_crps_spde_grad_h
+  VarDynCM_gridctrl:
+    generative: true
+    params:
+      MAX_EPOCHS: 40
+      COND_MODE: grad
+      LAMBDA_SELF: 0.1
+      GRID_REFINE: *id001
+      RUN_TAG: _gridctrl
+      WARM_FROM: logs_VarDynCM_crps_spde_grad_grid
+      SELECT_BY_VAL: true
+      FRAME_GRID: true
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarDynCM_spde.ipynb
+        log_dir: logs_VarDynCM_crps_spde_grad_gridctrl
 xp_notebook_dir:
   GP: Notebooks_GP
   SIC: Notebooks_SIC

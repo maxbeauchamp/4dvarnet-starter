@@ -384,6 +384,7 @@ class VarCMOutput:
     t_sampled:     Tensor   # t  (B,)
     t_p_sampled:   Tensor   # t' (B,)
     l_tan:         Optional[Tensor] = None   # (rebuttal) tangent condition, 0 when lambda_tan = 0
+    l_tw:          Optional[Tensor] = None   # low-noise Tweedie / score consistency, 0 when lambda_tw = 0
 
 
 
@@ -512,8 +513,15 @@ class VarCMTraining(nn.Module):
         short_crps:         bool  = False,  # (v3) L_short scored by the CRPS instead of an L2 regression on x0
         rollout_steps:      tuple = (),     # (v3) also score the sampler's own K-step chain, K drawn from this set
         rollout_schedule:   str   = "cosine",  # time grid of that chain = the evaluation sampler's
+        lambda_tw:          float = 0.0,    # low-noise score consistency (see Term 7), 0 = off
+        tw_smin:            float = 0.05,   # range of the noise level s (normalised units) of Term 7, log-uniform
+        tw_smax:            float = 1.0,
     ) -> None:
         super().__init__()
+        self.lambda_tw, self.tw_smin, self.tw_smax = lambda_tw, tw_smin, tw_smax
+        if lambda_tw > 0:
+            # temperature of the learned cost: model score = -exp(log_score_scale) * grad J_phi
+            self.log_score_scale = nn.Parameter(torch.zeros(()))
         self.crps_members      = crps_members
         self.crps_lags         = crps_lags
         self.crps_w_inc        = crps_w_inc
@@ -721,17 +729,53 @@ class VarCMTraining(nn.Module):
             step = (x_d - h_t).flatten(1).float()
             l_tan = (1.0 - F.cosine_similarity(step, -g_J.flatten(1).float(), dim=1, eps=1e-8)).mean()
 
+        # ── Term 7: low-noise score consistency (gradient used as the posterior score) ──────────────────
+        # For x~ = x0 + s z (x0 a posterior sample: the reference), Tweedie gives E[x0 | x~, y] = x~ + s^2 score_s(x~),
+        # and score_s -> grad log p(x | y) = -grad J as s -> 0. Two coupled terms, unobserved pixels only (the
+        # observed ones are fixed by L_obs):
+        #   L_dsm : denoising score matching of the learned cost, | s * lam * grad J_phi(x~) - z |^2
+        #           (trains J_phi and its temperature lam so that -lam grad J_phi is the posterior score);
+        #   L_jump: the jump to t'=0 from the matching interpolant point must be the Tweedie denoiser of that score,
+        #           | (g(x_t, t, 0) - x~) / s + s * lam * sg[grad J_phi(x~)] |^2.
+        # x_t = (1-t) x0 + t sigma z  <=>  x~ = x_t / (1-t), s = t sigma / (1-t).
+        l_tw = torch.zeros((), device=device)
+        if self.lambda_tw > 0:
+            x0s = x0[::M] if M > 1 else x0
+            ys = y[::M] if M > 1 else y
+            Bs = x0s.shape[0]
+            s_lev = torch.exp(math.log(self.tw_smin) + (math.log(self.tw_smax) - math.log(self.tw_smin))
+                              * torch.rand(Bs, device=device, dtype=x0s.dtype))
+            t_lev = s_lev / (self.sigma_noise + s_lev)
+            z = torch.randn_like(x0s)
+            sv = s_lev.view(Bs, 1, 1, 1)
+            x_til = x0s + sv * z
+            x_t = (1.0 - t_lev.view(Bs, 1, 1, 1)) * x_til
+            unobs = torch.isnan(ys[:, :x0s.shape[1]]).to(x0s.dtype)
+            n_u = unobs.sum().clamp(min=1.0)
+            cdt = next(prior_cost.parameters()).dtype
+            with torch.enable_grad():
+                xl = x_til.detach().to(cdt).requires_grad_(True)
+                J = obs_cost(xl, ys.to(cdt)) + lambda_reg * prior_cost(xl)
+                gJ = torch.autograd.grad(J, xl, create_graph=True)[0].to(x0s.dtype)
+            lam = self.log_score_scale.exp()
+            l_dsm = ((sv * lam * gJ - z) ** 2 * unobs).sum() / n_u
+            pred = self._fwd(student, obs_cost, prior_cost, lambda_reg, x_t, ys, t_lev,
+                             torch.full_like(t_lev, eps))
+            l_jump = (((pred - x_til) / sv + sv * lam.detach() * gJ.detach()) ** 2 * unobs).sum() / n_u
+            l_tw = l_dsm + l_jump
+
         loss = (self.lambda_pair * l_pair
               + self.lambda_anc  * l_anc
               + self.lambda_ae   * l_ae
               + self.lambda_obs  * l_obs
-              + self.lambda_tan  * l_tan)
+              + self.lambda_tan  * l_tan
+              + self.lambda_tw   * l_tw)
 
         return VarCMOutput(
             loss=loss, l_pair=l_pair, l_anc=l_anc, l_ae=l_ae, l_obs=l_obs,
             l_long=l_long, l_short=l_short,
             num_timesteps=N, times=times,
-            t_sampled=t_s, t_p_sampled=t_p, l_tan=l_tan,
+            t_sampled=t_s, t_p_sampled=t_p, l_tan=l_tan, l_tw=l_tw,
         )
 
 
@@ -847,6 +891,9 @@ try:
                 "L_obs":         out.l_obs,
                 "lambda_reg":    self.lambda_reg.detach(),
                 "num_timesteps": float(out.num_timesteps),
+                **({"L_tw": out.l_tw,
+                    "score_scale": self.var_cm_training.log_score_scale.detach().exp()}
+                   if getattr(self.var_cm_training, "lambda_tw", 0) > 0 else {}),
             }, prog_bar=False)
             return out.loss
 
@@ -886,6 +933,7 @@ try:
                 + list(self.obs_cost.parameters())
                 + list(self.prior_cost.parameters())
                 + [self.lambda_reg]
+                + list(self.var_cm_training.parameters())   # temperature of the score consistency (lambda_tw > 0)
             )
             opt = torch.optim.Adam(params,
                                    lr=self.config.lr,
