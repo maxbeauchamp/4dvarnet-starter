@@ -61,7 +61,8 @@ class Generator(nn.Module):
 
     def loss(self, z1: Tensor, m: Tensor, cond: Tensor, valid: Tensor, floor: Optional[Tensor] = None,
              lo: Optional[Tensor] = None, hi: Optional[Tensor] = None, proj: Proj = None,
-             noise: Optional[Tensor] = None, t: Optional[Tensor] = None, tobit: bool = False):
+             noise: Optional[Tensor] = None, t: Optional[Tensor] = None, tobit: bool = False,
+             margin: Optional[Tensor] = None):
         """Masked NLL of the velocity; m is a mask or per-pixel weights (weighted
         mean per channel). Returns (per-channel loss [C], channel has-data
         flags [C], one-step prediction z1_hat, pseudo-time t).
@@ -71,7 +72,12 @@ class Generator(nn.Module):
         target at the bound penalises any overshoot, so an uncertain prediction
         stays inside (pack ice lost, open water iced, compounded by the N1
         rollouts). tobit=True: a target at a bound is censored, -log P(latent
-        >= hi) (or <= lo), and the sampler clamps the overshoot back onto it."""
+        >= hi) (or <= lo), and the sampler clamps the overshoot back onto it.
+        margin (with tobit; latent units, broadcast on z1, inf: none): the
+        censored target is the interval [lo - margin, lo] (or [hi, hi +
+        margin]): a prediction just past the bound stays free, one far past it
+        is penalised (plain Tobit let open-water predictions sink far below 0
+        and pulled the thin ice next to them down)."""
         t = sample_uniform_time(z1) if t is None else t
         eps = torch.randn_like(z1) if noise is None else noise
         if proj is not None:
@@ -87,7 +93,11 @@ class Generator(nn.Module):
         nll = neglogpdf(r, sigma.log())
         z_pred = zt + (1 - t) * v
         if lo is not None and tobit:
-            nll = torch.where(z1 <= lo + 1e-4, neglogcdf(r), torch.where(z1 >= hi - 1e-4, neglogcdf(-r), nll))
+            at_lo, at_hi = neglogcdf(r), neglogcdf(-r)
+            if margin is not None:
+                d = margin / ((1 - t) * sigma)                  # the margin in units of r
+                at_lo, at_hi = neglog_interval(r, r - d), neglog_interval(r + d, r)
+            nll = torch.where(z1 <= lo + 1e-4, at_lo, torch.where(z1 >= hi - 1e-4, at_hi, nll))
         elif lo is not None:
             # censoring at the bounds (same rule as the former CROSCIM FM model)
             nll = torch.where(z_pred <= lo, neglogcdf(-r), torch.where(z_pred >= hi, neglogcdf(r), nll))
@@ -109,6 +119,14 @@ class Generator(nn.Module):
         sampler = FlowMatchingSampler(model=_Velocity(self.net, self.n_state, proj, cond_null, w),
                                       n_steps=n_steps, second_order=True, censoring=bounds is not None)
         return sampler.sample(eps, cond, latent_bounds=bounds, mask=valid)
+
+
+def neglog_interval(a: Tensor, b: Tensor) -> Tensor:
+    """-log(Phi(a) - Phi(b)), a >= b, stable in both tails (b = -inf: -log Phi(a))."""
+    flip = b > 0  # both in the upper tail: Phi(a) - Phi(b) = Phi(-b) - Phi(-a)
+    a, b = torch.where(flip, -b, a), torch.where(flip, -a, b)
+    la, lb = -neglogcdf(a), -neglogcdf(b)
+    return -(la + torch.log1p(-torch.exp(lb - la).clamp(max=1 - 1e-7)))
 
 
 def channel_mean(per_ch: Tensor, has: Tensor) -> Tensor:

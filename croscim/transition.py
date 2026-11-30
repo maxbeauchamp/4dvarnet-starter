@@ -81,6 +81,15 @@ Options (v6, N1b; all False for the former checkpoints):
                learnt that gap (the N0 SIT uncertainty) as the daily law: one
                step from A_t had a SIT spread of 0.3-0.5 m (true change
                ~0.05 m), thin ice +0.13 m, thick -0.31 m, volume x2-3 in 30 days.
+  tobit_margin (N1r) {variable: margin in physical units}, with tobit: a
+               target at a bound is censored on [lo - margin, lo] (or [hi, hi +
+               margin]) instead of (-inf, lo]. One step of N1q from the
+               analysis followed the SIC tendency in every season, but thin-ice
+               and edge SIT fell 0.01-0.04 m / day too fast (July thin ice
+               -0.044 vs -0.002; November -0.007 vs +0.017) and open-water SIC
+               was pulled down: plain Tobit let the predictions at a zero
+               target sink freely (raw open-water SIT -0.3 to -1.3 m), and the
+               network carried that pull onto the thin ice next to them.
   dense_relax_days  (N1p) tau: the dense increment target is also relaxed
                towards the analysis, + r (A_t+k-1 - z_in), r = 1 - exp(-1 / tau)
                (none: r = 0, N1o; r = 1: N1n). N1o was stable but learnt no SIC
@@ -202,7 +211,7 @@ class LitCascadeN1(pl.LightningModule):
                  inc_scale_sic=None, weak_sic=True,
                  drift_init=(0.015, 15.0), warp_mode="bilinear", tobit=False,
                  dense_targets=False, dense_members=2, dense_steps=8, dense_sigma=0.05, dense_paired=False,
-                 dense_increment=False, dense_relax_days=None):
+                 dense_increment=False, dense_relax_days=None, tobit_margin=None):
         super().__init__()
         self.save_hyperparameters(ignore=["n0"])
         n0 = load_n0(n0_ckpt) if n0 is None else n0
@@ -281,6 +290,18 @@ class LitCascadeN1(pl.LightningModule):
         val = torch.minimum(torch.maximum(val[:, 0], self.lo), self.hi)  # bicubic overshoots
         return torch.where(den[:, 0] > 0.5, val, s0)
 
+    def tobit_margin(self) -> Tensor | None:
+        """tobit_margin in the latent units of step_loss (normalised, / inc_sc
+        with increment); inf for the other channels."""
+        tm = self.hparams.get("tobit_margin")
+        if not tm:
+            return None
+        phys = torch.full_like(self.lo, float("inf"))
+        for name, v in tm.items():
+            phys[:, Z_NAMES.index(name)] = float(v)
+        std = torch.cat([self.nrm.z_std, torch.ones_like(self.lo[:, N_Z:])], 1)
+        return phys / std / (self.inc_sc() if self.hparams.increment else 1.0)
+
     def inc_sc(self) -> Tensor | float:
         """Scale of the generated increment: inc_scale, inc_scale_sic for SIC."""
         sc = self.hparams.inc_scale or 1.0
@@ -355,7 +376,7 @@ class LitCascadeN1(pl.LightningModule):
             z1, lo, hi = torch.where(m, (z1 - base) / sc, 0.0), (lo - base) / sc, (hi - base) / sc
             floor = floor / sc
         per_ch, has, _, _ = self.nets.gen.loss(z1, m, cond, valid, floor, lo, hi, noise=noise, t=t,
-                                                tobit=hp.get("tobit", False))
+                                                tobit=hp.get("tobit", False), margin=self.tobit_margin())
         out = {"X": channel_mean(per_ch[:N_X], has[:N_X]), "S": channel_mean(per_ch[N_X:N_Z], has[N_X:N_Z]),
                "psi": channel_mean(per_ch[N_Z:], has[N_Z:])}
         out["loss"] = out["X"] + self.hparams.lambda_s * out["S"] + self.hparams.lambda_psi * out["psi"]

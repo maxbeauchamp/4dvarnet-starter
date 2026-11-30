@@ -420,3 +420,58 @@ def test_n1p_relaxed_dense_increment_and_raw_clip_rollout(days):
     sic = zr[:, :, Z_NAMES.index("SIC")]
     assert torch.isfinite(zr).all() and sic.min() >= 0 and sic.max() <= 1
     assert torch.equal(zr[:, 0], zb[:, 0])
+
+
+def test_n1r_tobit_margin(days, monkeypatch):
+    from croscim.generators import neglog_interval
+    from croscim.fm import neglogcdf
+    norm = torch.distributions.Normal(0.0, 1.0)
+    a, b = torch.tensor([0.5, -3.0, 4.0, 1.0]), torch.tensor([-0.5, -5.0, 3.0, -float("inf")])
+    want = -torch.log(norm.cdf(a) - norm.cdf(b))
+    assert torch.allclose(neglog_interval(a, b), want, rtol=1e-4)
+    assert torch.allclose(neglog_interval(a[-1:], b[-1:]), neglogcdf(a[-1:]))
+    torch.manual_seed(0)
+    kw = dict(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2, increment=True,
+              inc_scale=0.2, tobit=True)
+    n1r = LitCascadeN1(tobit_margin={"SIC": 0.05, "SIT": 0.1, "HS": 0.05}, **kw)
+    mg = n1r.tobit_margin()
+    i_sit = Z_NAMES.index("SIT")
+    assert torch.isfinite(mg[0, i_sit]) and torch.isinf(mg[0, Z_NAMES.index("h_pack")])
+    assert torch.allclose(mg[0, i_sit], 0.1 / n1r.nrm.z_std[0, i_sit] / 0.2)
+    # one pixel, target at the lower bound: margin inf = plain Tobit; a finite margin
+    # penalises a prediction far below the bound, not one just below it
+    gen = n1r.nets.gen
+    z1 = torch.zeros(1, 1, 1, 1)
+    lo, hi = torch.zeros(1, 1, 1, 1), torch.full((1, 1, 1, 1), 10.0)
+    t, eps = torch.full((1, 1, 1, 1), 0.5), torch.zeros(1, 1, 1, 1)
+
+    def nll(pred, margin):  # velocity such that the one-step prediction is `pred`
+        monkeypatch.setattr(gen.net, "forward", lambda x, **k: torch.full_like(x[:, :1], 2 * pred))
+        monkeypatch.setattr(gen, "n_state", 1, raising=False)
+        cond = torch.zeros(1, 0, 1, 1)
+        return gen.loss(z1, torch.ones(1, 1, 1, 1, dtype=torch.bool), cond, torch.ones(1, 1, 1, 1, dtype=torch.bool),
+                        None, lo, hi, noise=eps, t=t, tobit=True, margin=margin)[0][0]
+    inf = torch.full((1, 1, 1, 1), float("inf"))
+    assert torch.allclose(nll(-3.0, inf), nll(-3.0, None))
+    m = torch.full((1, 1, 1, 1), 0.5)
+    assert nll(-3.0, m) > nll(-3.0, None) + 1.0          # far below: penalised
+    assert nll(-0.2, m) < nll(-3.0, m)
+    assert torch.isfinite(n1r.losses(days)["loss"])
+
+
+def test_rollout_movie_gif_and_stills(n1, days, tmp_path):
+    import os
+    import sys
+    sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from rollout_movie import collect, render
+    maps, curves, boxes, info = collect(n1, days, 2, members=2, w=0.0, n_steps=1, raw_clip=False, iy0=0, ix0=0)
+    assert len(maps["CROSCIM"]["H"]["SIC"]) == 3 and "SIT" not in maps["truth"]["H"]
+    assert maps["CROSCIM"]["M"]["SIT"][0].shape == maps["land"]["M"].shape
+    assert maps["truth"]["H"]["SIC"][0].shape == maps["land"]["H"].shape
+    assert curves["extent"]["truth"].shape == (3,) and (curves["volume"]["min"] <= curves["volume"]["max"]).all()
+    dates = ["2022-01-01", "2022-01-02", "2022-01-03"]
+    render(str(tmp_path), "2022-01-01", dates, maps, curves, boxes,
+           {"members": 2, "w": 0.0, "sit_max": info["sit_max"]}, stills=[0, 2], fps=2)
+    names = set(os.listdir(tmp_path))
+    assert {"rollout_SIC_2022-01-01.gif", "rollout_SIT_2022-01-01.gif", "still_SIC_2022-01-01_t+2.pdf",
+            "still_SIT_2022-01-01_t+0.png"} <= names
