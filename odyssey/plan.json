@@ -50,6 +50,14 @@
    "note": "DynVarCM + future-obs gradient + h-transform constraint + spin-up consistency (40 ep.) + diagnostics"
   },
   {
+   "id": "gp_vardyncm_h_eval",
+   "lane": 2,
+   "time": "02:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && python run_metrics.py --xp GP --method VarDynCM_h --set GP_DIAG=True --out-tag _diag",
+   "note": "evaluation of VarDynCM_h (training done in gp_vardyncm_h; its metrics failed on a methods.yaml key)"
+  },
+  {
    "id": "gp_vardyncm_gridctrl",
    "lane": 2,
    "time": "08:00:00",

@@ -345,6 +345,7 @@ methods:
           MAX_TIME: 00:03:00:00
   VarCM_tw:
     generative: true
+    n_samples_metrics: 20
     params:
       MAX_EPOCHS: 60
       COND_MODE: grad
@@ -361,6 +362,7 @@ methods:
         log_dir: logs_VarCM_crps2_spde_grad_tw
   VarCM_ctrl:
     generative: true
+    n_samples_metrics: 20
     params:
       MAX_EPOCHS: 60
       COND_MODE: grad
@@ -376,6 +378,7 @@ methods:
         log_dir: logs_VarCM_crps2_spde_grad_ctrl
   VarDynCM_h:
     generative: true
+    n_samples_metrics: 20
     params:
       MAX_EPOCHS: 40
       COND_MODE: grad
@@ -395,6 +398,7 @@ methods:
         log_dir: logs_VarDynCM_crps_spde_grad_h
   VarDynCM_gridctrl:
     generative: true
+    n_samples_metrics: 20
     params:
       MAX_EPOCHS: 40
       COND_MODE: grad
