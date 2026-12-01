@@ -17,6 +17,8 @@
 #   VarDynCM_h      : future-observation gradient + h-transform constraint + gradient dropout + spin-up consistency
 #   VarDynCM_gridctrl: same fine-tuning, without them
 #   VarCM_sim / VarDynCM_sim: same fine-tuning on fresh simulated trajectories (SIM_TRAIN), val/test independent
+#   *_sim: all GP methods fine-tuned on simulated trajectories (leak-free GP table); VarCM_twsim / VarDynCM_spsim:
+#   the same with the score constraint (VarCM) / future gradient + spin-up consistency (DynVarCM)
 methods:
   FM:
     generative: true
@@ -447,6 +449,121 @@ methods:
       GP:
         notebook: Notebook_consistency_model_VarDynCM_spde.ipynb
         log_dir: logs_VarDynCM_crps_spde_grad_sim
+  FM_sim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 100
+      WARM_FROM: logs_FM_spde
+      SIM_TRAIN: true
+      RUN_TAG: _sim
+    xp:
+      GP:
+        notebook: Notebook_flowmatching_model_FM_spde.ipynb
+        log_dir: logs_FM_spde_sim
+  CMT_sim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 100
+      WARM_FROM: logs_CMT_spde
+      FM_TEACHER_LOG: logs_FM_spde_sim
+      SIM_TRAIN: true
+      RUN_TAG: _sim
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_CMT_spde.ipynb
+        log_dir: logs_CMT_spde_sim
+  DynFM_sim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 100
+      WARM_FROM: logs_DynFM_spde
+      SIM_TRAIN: true
+      RUN_TAG: _sim
+    xp:
+      GP:
+        notebook: Notebook_flowmatching_model_DynFM_spde.ipynb
+        log_dir: logs_DynFM_spde_sim
+  DynCMT_sim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 100
+      WARM_FROM: logs_DynCMT_spde
+      DYNFM_TEACHER_LOG: logs_DynFM_spde_sim
+      SIM_TRAIN: true
+      RUN_TAG: _sim
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_DynCMT_spde.ipynb
+        log_dir: logs_DynCMT_spde_sim
+  UNet_sim:
+    generative: false
+    n_samples_metrics: 1
+    params:
+      MAX_EPOCHS: 100
+      WARM_FROM: logs_direct_unet_GP
+      SIM_TRAIN: true
+      RUN_TAG: _sim
+    xp:
+      GP:
+        notebook: Notebook_direct_unet_spde.ipynb
+        log_dir: logs_direct_unet_GP_sim
+  4dvarnet_sim:
+    generative: false
+    n_samples_metrics: 1
+    params:
+      SOLVER_TYPE: lstm
+      MAX_EPOCHS: 100
+      WARM_FROM: logs_4dvarnet_unet_spde
+      SIM_TRAIN: true
+      RUN_TAG: _sim
+    xp:
+      GP:
+        notebook: Notebook_4dvarnet_unet_spde.ipynb
+        log_dir: logs_4dvarnet_unet_spde_sim
+        params:
+          SOLVER_TYPE: unet
+  VarCM_twsim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 80
+      COND_MODE: grad
+      RUN_TAG: _twsim
+      WARM_FROM: logs_VarCM_crps2_spde_grad_scratch2
+      SELECT_BY_VAL: true
+      SHORT_CRPS: true
+      SAVE_STUDENT: true
+      EVAL_TAG: _student
+      LAMBDA_TW: 1.0
+      SIM_TRAIN: true
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarCM_spde.ipynb
+        log_dir: logs_VarCM_crps2_spde_grad_twsim
+  VarDynCM_spsim:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 60
+      COND_MODE: grad
+      LAMBDA_SELF: 0.1
+      GRID_REFINE: *id001
+      RUN_TAG: _spsim
+      WARM_FROM: logs_VarDynCM_crps_spde_grad_grid
+      SELECT_BY_VAL: true
+      FRAME_GRID: true
+      SIM_TRAIN: true
+      GRAD_TARGET: future
+      GRAD_DROP: 0.2
+      LAMBDA_SP_TW: 1.0
+    xp:
+      GP:
+        notebook: Notebook_consistency_model_VarDynCM_spde.ipynb
+        log_dir: logs_VarDynCM_crps_spde_grad_spsim
 xp_notebook_dir:
   GP: Notebooks_GP
   SIC: Notebooks_SIC

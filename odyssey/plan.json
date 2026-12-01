@@ -72,6 +72,78 @@
    "gate": "status == 'ok'",
    "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method VarDynCM_sim --reset && python run_training.py --xp GP --method VarDynCM_sim --reset && python run_metrics.py --xp GP --method VarDynCM_sim --set GP_DIAG=True --out-tag _diag",
    "note": "DynVarCM fine-tuned on fresh simulated trajectories (60 ep.), val/test on independent trajectories + diagnostics"
+  },
+  {
+   "id": "gp_exact_indep",
+   "lane": 2,
+   "time": "02:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency && python -u scripts/gp_exact_posterior.py --data ../data/SPDE_diffusion_dataset_1_indep.nc --stride 6 --tag _indep --members 20 && cat sbatch_submission/results/GP/ExactPosterior_indep_metrics*.csv",
+   "note": "exact posterior on the independent test trajectory (50 windows, = test set of SIM_TRAIN)"
+  },
+  {
+   "id": "gp_vardyncm_spsim",
+   "lane": 2,
+   "time": "08:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method VarDynCM_spsim --reset && python run_training.py --xp GP --method VarDynCM_spsim --reset && python run_metrics.py --xp GP --method VarDynCM_spsim --set GP_DIAG=True --out-tag _diag",
+   "note": "DynVarCM sim + future gradient + spin-up consistency"
+  },
+  {
+   "id": "gp_dynfm_sim",
+   "lane": 2,
+   "time": "12:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method DynFM_sim --reset && python run_training.py --xp GP --method DynFM_sim --reset && python run_metrics.py --xp GP --method DynFM_sim",
+   "note": "DynFM fine-tuned on simulated trajectories"
+  },
+  {
+   "id": "gp_dyncmt_sim",
+   "lane": 2,
+   "time": "12:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method DynCMT_sim --reset && python run_training.py --xp GP --method DynCMT_sim --reset && python run_metrics.py --xp GP --method DynCMT_sim",
+   "note": "DynCM distilled from DynFM_sim on simulated trajectories"
+  },
+  {
+   "id": "gp_4dvarnet_sim",
+   "lane": 2,
+   "time": "12:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method 4dvarnet_sim --reset && python run_training.py --xp GP --method 4dvarnet_sim --reset && python run_metrics.py --xp GP --method 4dvarnet_sim",
+   "note": "4DVarNet (UNet solver) on simulated trajectories"
+  },
+  {
+   "id": "gp_varcm_twsim",
+   "lane": 1,
+   "time": "08:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method VarCM_twsim --reset && python run_training.py --xp GP --method VarCM_twsim --reset && python run_metrics.py --xp GP --method VarCM_twsim --set GP_DIAG=True --out-tag _diag",
+   "note": "VarCM sim + score constraint"
+  },
+  {
+   "id": "gp_fm_sim",
+   "lane": 1,
+   "time": "12:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method FM_sim --reset && python run_training.py --xp GP --method FM_sim --reset && python run_metrics.py --xp GP --method FM_sim",
+   "note": "FM fine-tuned on simulated trajectories"
+  },
+  {
+   "id": "gp_cmt_sim",
+   "lane": 1,
+   "time": "12:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method CMT_sim --reset && python run_training.py --xp GP --method CMT_sim --reset && python run_metrics.py --xp GP --method CMT_sim",
+   "note": "CM distilled from FM_sim on simulated trajectories"
+  },
+  {
+   "id": "gp_unet_sim",
+   "lane": 1,
+   "time": "12:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method UNet_sim --reset && python run_training.py --xp GP --method UNet_sim --reset && python run_metrics.py --xp GP --method UNet_sim",
+   "note": "UNet on simulated trajectories"
   }
  ]
 }

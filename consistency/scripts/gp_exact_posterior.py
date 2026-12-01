@@ -98,6 +98,10 @@ def main():
     ap.add_argument("--data", default=os.path.join(HERE, "..", "..", "data", "SPDE_diffusion_dataset_1.nc"))
     ap.add_argument("--out", default=os.path.join(HERE, "..", "sbatch_submission", "results", "GP"))
     ap.add_argument("--n-win", type=int, default=0, help="0: all test windows")
+    ap.add_argument("--stride", type=int, default=0,
+                    help="windows every STRIDE steps (independent trajectory, as SPDESimDataModule's test set); "
+                         "0: test split of SPDEDataModule")
+    ap.add_argument("--tag", default="", help="suffix of the output CSVs")
     ap.add_argument("--members", type=int, default=20)
     ap.add_argument("--kappa", type=float, default=1.0 / 3.0)
     ap.add_argument("--budget", type=float, default=0, help="stop after this many seconds (0: no limit); results so far are written")
@@ -165,7 +169,7 @@ def main():
             prior[m, k * N:(k + 1) * N] = x
     print(f"prior samples ready ({time.time() - t0:.0f}s)", flush=True)
 
-    starts = test_starts(T)
+    starts = list(range(0, T - 5 + 1, a.stride)) if a.stride else test_starts(T)
     if a.n_win:
         starts = starts[:a.n_win]
     rows, stats, rmse_pairs, rmse_oi_pairs, lam_pairs = [], [], [], [], []
@@ -205,10 +209,10 @@ def write(a, stats, rmse_pairs, rmse_oi_pairs, lam_pairs, n_done, orient, dt, s2
     os.makedirs(a.out, exist_ok=True)
     agg = lambda v: (float(np.nanmean(v)), float(np.nanstd(v)))
     (rm, rs), (lm, ls) = agg(rmse_pairs), agg(lam_pairs)
-    with open(os.path.join(a.out, "ExactPosterior_metrics.csv"), "w", newline="") as f:
+    with open(os.path.join(a.out, f"ExactPosterior{a.tag}_metrics.csv"), "w", newline="") as f:
         wr = csv.writer(f); wr.writerow(["Method", "RMSE", "lambda_x", "CRPS"])
         wr.writerow([f"Exact posterior ({n_done} test windows)", f"{rm:.4f} $\\pm$ {rs:.4f}", f"{lm:.1f} $\\pm$ {ls:.1f}", f"{summ['crps_all']:.4f}"])
-    write_calibration_csv(os.path.join(a.out, "ExactPosterior_metrics_calibration.csv"), "ExactPosterior", summ, a.members)
+    write_calibration_csv(os.path.join(a.out, f"ExactPosterior{a.tag}_metrics_calibration.csv"), "ExactPosterior", summ, a.members)
     print(f"\nEXACT POSTERIOR on {n_done} test windows: RMSE {rm:.4f}  lambda_x {lm:.1f}  CRPS(all px) {summ['crps_all']:.4f}"
           f"  SSR {summ['ssr']:.3f}  rank_dev {summ['rank_dev']:.2f}  | OI of the file on the same windows: RMSE {np.nanmean(rmse_oi_pairs):.4f}"
           f"  | orientation {orient} dt {dt} sigma2 {s2:.4f}  ({time.time() - t0:.0f}s)", flush=True)
