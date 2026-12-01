@@ -100,7 +100,7 @@ def main():
                      help="Ensemble members per test item at each NFE (needed for a stable CRPS estimate; smaller than the full N_SAMPLES=50 to keep the sweep affordable)")
     ap.add_argument("--grid", default=None,
                      help="Comma-separated override of the NFE grid, e.g. '1,2,4,8,16'")
-    ap.add_argument("--cuda-device", default="0")
+    ap.add_argument("--cuda-device", default=os.environ.get("CUDA_VISIBLE_DEVICES", "0"))   # the GPU allocated by Slurm
     args = ap.parse_args()
 
     if args.method not in INSTRUMENTED_XP_METHODS.get(args.xp, set()):

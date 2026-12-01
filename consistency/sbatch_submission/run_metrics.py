@@ -38,7 +38,7 @@ def main():
     ap.add_argument("--xp", required=True, choices=["GP", "SIC", "SSH_GF"])
     ap.add_argument("--method", required=True)
     ap.add_argument("--n-members", type=int, default=None, help="Override the number of members (default: methods.yaml n_samples_metrics)")
-    ap.add_argument("--cuda-device", default="0")
+    ap.add_argument("--cuda-device", default=os.environ.get("CUDA_VISIBLE_DEVICES", "0"))   # the GPU allocated by Slurm
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                     help="(rebuttal) override a notebook parameter (Python literal), e.g. --set FIG_DUMP=True")
     ap.add_argument("--out-tag", default="", help="(rebuttal) suffix of the output notebook / metrics CSV names")

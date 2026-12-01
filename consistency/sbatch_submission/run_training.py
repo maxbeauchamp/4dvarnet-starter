@@ -38,7 +38,7 @@ def main():
     ap.add_argument("--xp", required=True, choices=["GP", "SIC", "SSH_GF"])
     ap.add_argument("--method", required=True)
     ap.add_argument("--reset", action="store_true", help="RESET_TRAINING=True (start from scratch, overwrites the existing checkpoint)")
-    ap.add_argument("--cuda-device", default="0")
+    ap.add_argument("--cuda-device", default=os.environ.get("CUDA_VISIBLE_DEVICES", "0"))   # the GPU allocated by Slurm
     args = ap.parse_args()
 
     cfg = load_methods()
