@@ -90,6 +90,15 @@ Options (v6, N1b; all False for the former checkpoints):
                was pulled down: plain Tobit let the predictions at a zero
                target sink freely (raw open-water SIT -0.3 to -1.3 m), and the
                network carried that pull onto the thin ice next to them.
+  ow_thickness (N1s) open water carries no thickness: no SIT / HS loss where
+               the step's SIC target (or background) is open water (<=
+               OPEN_WATER_SIC), and every step sets SIT = HS = 0 there (the
+               rule of the open-water targets in the data). With plain Tobit
+               the zero SIT targets of open water pulled the thin ice next to
+               them down (N1q: July thin ice -0.044 m / day vs -0.002); a
+               censoring margin instead (N1r) made a law as wide as the margin
+               at the bound, clipped by the sampler: open water gained
+               +0.10 m of SIT a day.
   dense_relax_days  (N1p) tau: the dense increment target is also relaxed
                towards the analysis, + r (A_t+k-1 - z_in), r = 1 - exp(-1 / tau)
                (none: r = 0, N1o; r = 1: N1n). N1o was stable but learnt no SIC
@@ -200,6 +209,15 @@ class N1Nets(nn.Module):
         self.n_loaded = load_matching(self.gen, n0.ema.module.gen["C"])
 
 
+def zero_ow_thickness(z: Tensor) -> Tensor:
+    """SIT = HS = 0 wherever SIC <= OPEN_WATER_SIC (physical z), as the open-water targets."""
+    ow = z[:, Z_NAMES.index("SIC")] <= D.OPEN_WATER_SIC
+    z = z.clone()
+    for name in ("SIT", "HS"):
+        z[:, Z_NAMES.index(name)] = torch.where(ow, torch.zeros_like(ow, dtype=z.dtype), z[:, Z_NAMES.index(name)])
+    return z
+
+
 class LitCascadeN1(pl.LightningModule):
 
     def __init__(self, n0_ckpt: str | None = None, n0: LitCascadeN0 | None = None, swin: dict | None = None,
@@ -211,7 +229,7 @@ class LitCascadeN1(pl.LightningModule):
                  inc_scale_sic=None, weak_sic=True,
                  drift_init=(0.015, 15.0), warp_mode="bilinear", tobit=False,
                  dense_targets=False, dense_members=2, dense_steps=8, dense_sigma=0.05, dense_paired=False,
-                 dense_increment=False, dense_relax_days=None, tobit_margin=None):
+                 dense_increment=False, dense_relax_days=None, tobit_margin=None, ow_thickness=False):
         super().__init__()
         self.save_hyperparameters(ignore=["n0"])
         n0 = load_n0(n0_ckpt) if n0 is None else n0
@@ -302,6 +320,16 @@ class LitCascadeN1(pl.LightningModule):
         std = torch.cat([self.nrm.z_std, torch.ones_like(self.lo[:, N_Z:])], 1)
         return phys / std / (self.inc_sc() if self.hparams.increment else 1.0)
 
+    def drop_ow_thickness(self, z1: Tensor, m: Tensor) -> Tensor:
+        """Mask m without the SIT / HS pixels whose SIC target (normalised z1) is open water."""
+        i_sic = Z_NAMES.index("SIC")
+        sic = z1[:, i_sic] * self.nrm.z_std[:, i_sic] + self.nrm.z_mean[:, i_sic]
+        ow = m[:, i_sic] & (sic <= D.OPEN_WATER_SIC)
+        m = m.clone()
+        for name in ("SIT", "HS"):
+            m[:, Z_NAMES.index(name)] &= ~ow
+        return m
+
     def inc_sc(self) -> Tensor | float:
         """Scale of the generated increment: inc_scale, inc_scale_sic for SIC."""
         sc = self.hparams.inc_scale or 1.0
@@ -371,6 +399,8 @@ class LitCascadeN1(pl.LightningModule):
             z1 = torch.where(bg, base, z1)
             floor = torch.where(bg, torch.full_like(floor, hp.bg_sigma), floor)
             m = m | bg
+        if hp.get("ow_thickness", False):  # no thickness loss over open water (N1s)
+            m = self.drop_ow_thickness(z1, m)
         if hp.increment:  # in units of inc_scale x the state scale
             sc = self.inc_sc()
             z1, lo, hi = torch.where(m, (z1 - base) / sc, 0.0), (lo - base) / sc, (hi - base) / sc
@@ -401,7 +431,10 @@ class LitCascadeN1(pl.LightningModule):
         zn = nets.gen.sample(cond, valid, n_steps, lo=lo, hi=hi, cond_null=cond_null, w=w, generator=generator)
         if self.hparams.increment:
             zn = base + zn * sc
-        return self.nrm.z_inv(zn[:, :N_Z]), zn[:, N_Z:]
+        z = self.nrm.z_inv(zn[:, :N_Z])
+        if self.hparams.get("ow_thickness", False):
+            z = zero_ow_thickness(z)
+        return z, zn[:, N_Z:]
 
     @torch.no_grad()
     def analysis(self, b0: dict, n_steps: int, generator=None) -> tuple[Tensor, Tensor]:

@@ -475,3 +475,29 @@ def test_rollout_movie_gif_and_stills(n1, days, tmp_path):
     names = set(os.listdir(tmp_path))
     assert {"rollout_SIC_2022-01-01.gif", "rollout_SIT_2022-01-01.gif", "still_SIC_2022-01-01_t+2.pdf",
             "still_SIT_2022-01-01_t+0.png"} <= names
+
+
+def test_n1s_open_water_without_thickness(days):
+    from croscim import data as D
+    from croscim.transition import zero_ow_thickness
+    torch.manual_seed(0)
+    n1s = LitCascadeN1(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2, increment=True,
+                       inc_scale=0.2, tobit=True, bg_sigma=0.05, ow_thickness=True)
+    i_sic, i_sit, i_hs = (Z_NAMES.index(n) for n in ("SIC", "SIT", "HS"))
+    # loss mask: no SIT / HS where the SIC target is open water, untouched elsewhere
+    z1 = torch.zeros(1, N_Z + n1s.d_psi, 4, 4)
+    sic = torch.tensor([0.0, 0.03, 0.5, 1.0]).view(1, 4).expand(4, 4)
+    z1[0, i_sic] = (sic - n1s.nrm.z_mean[0, i_sic]) / n1s.nrm.z_std[0, i_sic]
+    m = torch.ones_like(z1, dtype=torch.bool)
+    m2 = n1s.drop_ow_thickness(z1, m)
+    assert not m2[0, i_sit, :, :2].any() and m2[0, i_sit, :, 2:].all() and not m2[0, i_hs, :, :2].any()
+    assert m2[0, i_sic].all() and torch.equal(m2[:, N_Z:], m[:, N_Z:])
+    # step: SIT = HS = 0 wherever SIC <= OPEN_WATER_SIC
+    z = torch.rand(1, N_Z, 4, 4) + 0.1
+    z[0, i_sic, 0] = 0.02
+    zz = zero_ow_thickness(z)
+    assert (zz[0, i_sit, 0] == 0).all() and (zz[0, i_hs, 0] == 0).all() and torch.equal(zz[0, :, 1:], z[0, :, 1:])
+    zr, _ = R.rollout(n1s, days, 2, w=0.0, seed=1)
+    ow = zr[:, 1:, i_sic] <= D.OPEN_WATER_SIC
+    assert (zr[:, 1:, i_sit][ow] == 0).all()
+    assert torch.isfinite(n1s.losses(days)["loss"])
