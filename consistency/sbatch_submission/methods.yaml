@@ -19,6 +19,8 @@
 #   VarCM_sim / VarDynCM_sim: same fine-tuning on fresh simulated trajectories (SIM_TRAIN), val/test independent
 #   *_sim: all GP methods fine-tuned on simulated trajectories (leak-free GP table); VarCM_twsim / VarDynCM_spsim:
 #   the same with the score constraint (VarCM) / future gradient + spin-up consistency (DynVarCM)
+#   VarDynCM_icml_sic / VarDynCM_icmlvs_sic: ICML DynVarCM on SIC (future gradient, spin-up consistency, gradient
+#   dropout), then + variogram score; CLIP_PHYS=True at evaluation projects the states on SIC in [0, 1]
 methods:
   FM:
     generative: true
@@ -564,6 +566,49 @@ methods:
       GP:
         notebook: Notebook_consistency_model_VarDynCM_spde.ipynb
         log_dir: logs_VarDynCM_crps_spde_grad_spsim
+  VarDynCM_icml_sic:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 40
+      COND_MODE: grad
+      LAMBDA_SELF: 0.1
+      GRID_REFINE: *id001
+      RUN_TAG: _icml
+      WARM_FROM: logs_VarDynCM_crps_sic_grad_grid
+      SELECT_BY_VAL: true
+      FRAME_GRID: true
+      GRAD_TARGET: future
+      GRAD_DROP: 0.2
+      LAMBDA_SP_TW: 1.0
+    xp:
+      SIC:
+        notebook: Notebook_consistency_model_VarDynCM_sic.ipynb
+        log_dir: logs_VarDynCM_crps_sic_grad_icml
+        params:
+          MAX_TIME: 00:03:00:00
+  VarDynCM_icmlvs_sic:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 40
+      COND_MODE: grad
+      LAMBDA_SELF: 0.1
+      GRID_REFINE: *id001
+      RUN_TAG: _icmlvs
+      WARM_FROM: logs_VarDynCM_crps_sic_grad_icml
+      SELECT_BY_VAL: true
+      FRAME_GRID: true
+      GRAD_TARGET: future
+      GRAD_DROP: 0.2
+      LAMBDA_SP_TW: 1.0
+      LAMBDA_VS: 2.0
+    xp:
+      SIC:
+        notebook: Notebook_consistency_model_VarDynCM_sic.ipynb
+        log_dir: logs_VarDynCM_crps_sic_grad_icmlvs
+        params:
+          MAX_TIME: 00:03:00:00
 xp_notebook_dir:
   GP: Notebooks_GP
   SIC: Notebooks_SIC

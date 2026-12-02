@@ -144,6 +144,30 @@
    "gate": "status == 'ok'",
    "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp GP --method UNet_sim --reset && python run_training.py --xp GP --method UNet_sim --reset && python run_metrics.py --xp GP --method UNet_sim",
    "note": "UNet on simulated trajectories"
+  },
+  {
+   "id": "sic_grid_clip",
+   "lane": 1,
+   "time": "04:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && python run_metrics.py --xp SIC --method VarDynCM_grid_sic --set FIG_DUMP=True --set CLIP_PHYS=True --set EVAL_TAG=_clip --out-tag _clip && python ../scripts/sic_member_diag.py --glob 'results/SIC/figdump/VarDynCM_sic_grid_clip_win*.npz' --out results/SIC/diag_members_grid_clip.csv",
+   "note": "SIC fix 1 (no training): paper DynVarCM, physical states projected on [0, 1]; member texture diagnostics"
+  },
+  {
+   "id": "sic_vardyncm_icml",
+   "lane": 1,
+   "time": "10:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp SIC --method VarDynCM_icml_sic --reset && python run_training.py --xp SIC --method VarDynCM_icml_sic --reset && python run_metrics.py --xp SIC --method VarDynCM_icml_sic --set FIG_DUMP=True && python ../scripts/sic_member_diag.py --glob 'results/SIC/figdump/VarDynCM_sic_icml_win*.npz' --out results/SIC/diag_members_icml.csv && python run_metrics.py --xp SIC --method VarDynCM_icml_sic --set FIG_DUMP=True --set CLIP_PHYS=True --set EVAL_TAG=_clip --out-tag _clip && python ../scripts/sic_member_diag.py --glob 'results/SIC/figdump/VarDynCM_sic_icml_clip_win*.npz' --out results/SIC/diag_members_icml_clip.csv",
+   "note": "SIC fix 2: ICML DynVarCM (future gradient, spin-up consistency, gradient dropout), evaluated without and with the [0, 1] projection"
+  },
+  {
+   "id": "sic_vardyncm_icmlvs",
+   "lane": 1,
+   "time": "10:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp SIC --method VarDynCM_icmlvs_sic --reset && python run_training.py --xp SIC --method VarDynCM_icmlvs_sic --reset && python run_metrics.py --xp SIC --method VarDynCM_icmlvs_sic --set FIG_DUMP=True --set CLIP_PHYS=True --set EVAL_TAG=_clip --out-tag _clip && python ../scripts/sic_member_diag.py --glob 'results/SIC/figdump/VarDynCM_sic_icmlvs_clip_win*.npz' --out results/SIC/diag_members_icmlvs_clip.csv",
+   "note": "SIC fix 3: + variogram score (order 1/2, lags 1-16 px, weight 2), from sic_vardyncm_icml; evaluated with the projection"
   }
  ]
 }

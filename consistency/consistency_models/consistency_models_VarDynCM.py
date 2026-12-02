@@ -535,6 +535,28 @@ class VarDynCMTraining:
         return VarDynCMOutput(loss, loss_comp, loss_IC, loss_phys, loss_obs, l_ae, N, times)
 
 
+def variogram_score(ens: Tensor, x0: Tensor, M: int, lags=(1, 2, 4, 8, 16), p: float = 0.5) -> Tensor:
+    """Variogram score of order p over pixel pairs at the given lags along both spatial axes:
+    mean over pairs of (|x0_i - x0_j|^p - mean_m |X^m_i - X^m_j|^p)^2, pairs with a missing target skipped.
+    Proper; sensitive to the spatial roughness of the members, which the marginal CRPS terms barely constrain.
+    ens, x0: (B*M, C, H, W) in repeat_interleave layout. Returns a scalar."""
+    from .consistency_models_VarCM import _shift_diff
+    valid = torch.isfinite(x0)[::M]
+    x0c = torch.nan_to_num(x0)[::M]
+    pw = lambda d: (d * d + 1e-6) ** (p / 2)
+    terms = []
+    for h in lags:
+        for d in (ens.dim() - 1, ens.dim() - 2):
+            if ens.shape[d] <= h:
+                continue
+            v = (valid.narrow(d, h, ens.shape[d] - h) & valid.narrow(d, 0, ens.shape[d] - h)).to(ens.dtype)
+            de = pw(_shift_diff(ens, d, h))
+            de = de.reshape(-1, M, *de.shape[1:]).mean(1)
+            dy = pw(_shift_diff(x0c, d, h))
+            terms.append((((dy - de) ** 2) * v).sum() / v.sum().clamp(min=1.0))
+    return torch.stack(terms).mean() if terms else ens.new_zeros(())
+
+
 class VarDynCMCRPSTraining(VarDynCMTraining):
     """Teacher-free, trajectory-free posterior sampler for VarDynCM (ICLR rebuttal).
 
@@ -558,8 +580,12 @@ class VarDynCMCRPSTraining(VarDynCMTraining):
                  lambda_semi: float = 1.0, lambda_traj: float = 1.0, w_ic: float = 0.0,
                  grid_refine: tuple = (), augment: bool = False,
                  lambda_h: float = 0.0, grad_drop: float = 0.0, lambda_sp_tw: float = 0.0, sp_tw_taumax: float = 0.2,
+                 lambda_vs: float = 0.0, vs_lags=(1, 2, 4, 8, 16), vs_p: float = 0.5,
                  **kw):
         super().__init__(**kw)
+        # lambda_vs   : variogram score (Scheuerer & Hamill 2015) of the rollout ensemble at the spatial lags vs_lags,
+        #               order vs_p: matches the ensemble roughness (structure function) to the target's, member by member
+        self.lambda_vs, self.vs_lags, self.vs_p = lambda_vs, tuple(vs_lags), vs_p
         # lambda_h    : h-transform constraint of the physical jumps, | g(x, G) - g(x, 0) + K G |^2 with K = W^T W
         #               learned (obs_cost.hkernel); needs a gradient input (conditioning_mode grad / obs+grad)
         # grad_drop   : probability of a null gradient input during the rollout (g(x, 0) stays a prior transition)
@@ -658,6 +684,8 @@ class VarDynCMCRPSTraining(VarDynCMTraining):
             l_ae = x.new_zeros(())
 
         l_extra = x.new_zeros(())
+        if self.lambda_vs > 0:
+            l_extra = l_extra + self.lambda_vs * variogram_score(traj, xr, M, self.vs_lags, self.vs_p)
         if self.lambda_h > 0:
             hk = getattr(obs_cost, "hkernel", None)
             if hk is None:
@@ -766,6 +794,10 @@ class VarDynCMSamplingAndEditing:
             )
             if clip_denoised:
                 x = x.clamp(-1.0, 1.0)
+            cr = getattr(self, "clip_range", None)
+            if cr is not None and times[i + 1].item() <= sb + 1e-6:
+                # (ICML, SIC) projection of every physical state on the admissible range (normalised units)
+                x = x.clamp(cr[0], cr[1])
             all_xs.append(x)
 
         # Physical frame indices — IC first (same convention as DynCM sampler)
