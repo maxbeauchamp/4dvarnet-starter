@@ -172,9 +172,11 @@ def choose_resources(base):
     earlier candidate (H100 first). Falls back to SLURM_GRES."""
     from datetime import datetime, timedelta
     gres = [g.strip() for g in CFG.get("SLURM_GRES_CHOICES", CFG["SLURM_GRES"]).split(",") if g.strip()]
-    excl = CFG.get("SLURM_EXCLUDE", "").strip()
+    hard = CFG.get("SLURM_EXCLUDE_ALWAYS", "").strip()      # faulty nodes: always excluded
+    soft = CFG.get("SLURM_EXCLUDE", "").strip()
+    excl = ",".join(x for x in (soft, hard) if x)
     found = []
-    for ex in ([excl, ""] if excl else [""]):
+    for ex in ([excl, hard] if soft else [hard]):
         for g in gres:
             args = base + [f"--gres={g}"] + ([f"--exclude={ex}"] if ex else []) + ["--test-only", "odyssey/job.sbatch", "x"]
             out = ssh(f"cd {shlex.quote(remote_repo())} && " + " ".join(shlex.quote(a) for a in args) + " 2>&1", check=False)
@@ -185,9 +187,9 @@ def choose_resources(base):
                 except ValueError:
                     pass
     if not found:
-        return CFG["SLURM_GRES"], ""
+        return CFG["SLURM_GRES"], hard
     best_all = min(found, key=lambda f: f[0])          # min keeps the first of equal starts (preference order)
-    with_ex = [f for f in found if f[2]]
+    with_ex = [f for f in found if f[2] and f[2] != hard]
     best = best_all
     if with_ex:
         b = min(with_ex, key=lambda f: f[0])
