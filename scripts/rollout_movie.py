@@ -114,8 +114,8 @@ def draw(var, k, dates, maps, curves, boxes, meta):
                 yy = np.linspace(ext[3], ext[2], field.shape[0])
                 xx = np.linspace(ext[0], ext[1], field.shape[1])
                 if who == "CROSCIM":
-                    ax.contour(xx, yy, maps["CROSCIM"][lvl]["SIC"][k], [0.15], colors="orange", linewidths=0.9)
-                ax.contour(xx, yy, maps["truth"][lvl]["SIC"][k], [0.15], colors="white", linewidths=0.8,
+                    ax.contour(xx, yy, np.where(land, np.nan, maps["CROSCIM"][lvl]["SIC"][k]), [0.15], colors="orange", linewidths=0.9)
+                ax.contour(xx, yy, np.where(land, np.nan, maps["truth"][lvl]["SIC"][k]), [0.15], colors="white", linewidths=0.8,
                            linestyles="--")
             for b_lvl in levels[j + 1:]:
                 e = boxes[b_lvl]
