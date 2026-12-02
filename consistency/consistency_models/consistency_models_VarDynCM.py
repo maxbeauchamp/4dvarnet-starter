@@ -700,7 +700,11 @@ class VarDynCMCRPSTraining(VarDynCMTraining):
         if self.lambda_sp_tw > 0:
             tau = self.sp_tw_taumax * torch.rand(B0, device=dev, dtype=x.dtype).clamp(min=0.05)
             IC = x[:, :1]
-            x_sp = tau.view(B0, 1, 1, 1) * self.sigma_max * torch.randn_like(IC) + (1 - tau.view(B0, 1, 1, 1)) * IC
+            # targets with gaps (SIC/ASIP): the gaps of the IC are filled with the (detached) ensemble mean of the
+            # rollout's IC, so that no NaN enters the network; they are not scored (unobs0 below)
+            ic_fill = traj[:, :1].detach().reshape(B0, M, 1, H, W).mean(1)
+            IC_in = torch.where(torch.isfinite(IC), IC, ic_fill)
+            x_sp = tau.view(B0, 1, 1, 1) * self.sigma_max * torch.randn_like(IC) + (1 - tau.view(B0, 1, 1, 1)) * IC_in
             t_sp = sb + tau * (1 - sb)
             pred = _fwd(student, x_sp, y, t_sp, torch.full_like(t_sp, sb), sb, obs_cost=obs_cost,
                         prior_cost=prior_cost, lambda_reg=lambda_reg, conditioning_mode=self.conditioning_mode,
