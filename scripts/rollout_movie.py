@@ -14,7 +14,13 @@ Only SIC exists at H (1 km): the SIT figure has the C and M columns. The fine
 levels of every day use the same noise (coherent animation). Ice edge (SIC
 0.15): CROSCIM orange, truth white dashed.
 
-Output in --out: rollout_{SIC,SIT}_<date>.gif, still_{SIC,SIT}_<date>_t+<k>.png
+A third figure, "params", at C only: SIC with the free drift N1 learnt
+(alpha R(-theta) u10 of the day, arrows; bg_advect models), snow depth HS and the
+sub-grid SIC histogram h_ow / h_thin / h_mid / h_pack (share of the 1 km SIC
+classes in each 32 km cell), CROSCIM member 1 vs truth; curves: mean HS over
+the ice, tile mean of the histogram classes.
+
+Output in --out: rollout_{SIC,SIT,params}_<date>.gif, still_{SIC,SIT,params}_<date>_t+<k>.png
 and .pdf for --stills, series_<date>.json (extent, volume per lead).
 
 Usage:
@@ -40,7 +46,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from croscim import data as D  # noqa: E402
 from croscim import grid as g  # noqa: E402
 from croscim import rollout as R  # noqa: E402
-from croscim.cascade import CROP_C, crop  # noqa: E402
+from croscim.cascade import CROP_C, Z_NAMES, crop, drift_displacement  # noqa: E402
 from croscim.ocean import ocean_fraction_h  # noqa: E402
 from croscim.transition import load_n1  # noqa: E402
 from plot_panels import best_crops, best_tile, extent  # noqa: E402
@@ -48,6 +54,9 @@ from plot_panels import best_crops, best_tile, extent  # noqa: E402
 FM, FH = g.factor("M", "C"), g.factor("H", "M")
 CELL_KM2 = (g.DX_M["C"] / 1e3) ** 2
 RES_KM = {lvl: g.DX_M[lvl] // 1000 for lvl in ("C", "M", "H")}
+PARAMS = ("HS", "h_ow", "h_thin", "h_mid", "h_pack")
+HIST_LABEL = {"h_ow": "h_ow (SIC < 0.15)", "h_thin": "h_thin (0.15-0.5)", "h_mid": "h_mid (0.5-0.85)",
+              "h_pack": "h_pack (> 0.85)"}
 
 
 @torch.no_grad()
@@ -67,6 +76,11 @@ def fine_zoom(n0, b, z_c, psi, oy, ox, hy, hx, n_steps, seed, with_obs):
     x_m_h = crop(n0.coarse_h(x_m, b, t(oy), t(ox)), t(hy - oy), t(hx - ox), CROP_C["H"], FM * FH)
     d_h = n0.sample_h(nets, ctx, b, z_c, x_m_h, psi, t(hy), t(hx), keep, n_steps, generator=gen)
     return x_m[0, :2].float().cpu(), (x_m_h[:, :1] + d_h)[0, 0].float().cpu()
+
+
+def tolist(x):
+    """Nested dict of arrays -> JSON-ready lists."""
+    return {k: tolist(v) for k, v in x.items()} if isinstance(x, dict) else np.asarray(x).tolist()
 
 
 def series(sic, sit, w):
@@ -134,6 +148,69 @@ def draw(var, k, dates, maps, curves, boxes, meta):
     return fig
 
 
+def draw_params(k, dates, maps, curves, meta):
+    """Model parameters at C, lead k: SIC + learnt drift, HS, sub-grid histogram; HS and histogram curves."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    cols = [("SIC", "SIC + learnt drift" if maps["drift"] is not None else "SIC", dict(cmap="Blues_r", vmin=0, vmax=1)),
+            ("HS", "Snow depth HS (m)", dict(cmap="PuBu", vmin=0, vmax=meta.get("hs_max", 0.4)))]
+    cols += [(n, HIST_LABEL[n], dict(cmap="cividis", vmin=0, vmax=1)) for n in HIST_LABEL]
+    fig = plt.figure(figsize=(2.9 * len(cols), 8.6))
+    gs = fig.add_gridspec(3, len(cols), height_ratios=[1, 1, 0.8], hspace=0.3, wspace=0.3)
+    land, ext = maps["land"]["C"], maps["extent"]["C"]
+    for i, who in enumerate(("CROSCIM", "truth")):
+        for j, (name, title, kw) in enumerate(cols):
+            ax = fig.add_subplot(gs[i, j])
+            ax.set_facecolor("white")
+            ax.imshow(np.where(land, 1.0, np.nan), extent=ext, cmap="Greys", vmin=0, vmax=2.5, interpolation="nearest")
+            im = ax.imshow(np.where(land, np.nan, maps[who]["C"][name][k]), extent=ext, interpolation="nearest", **kw)
+            if name == "SIC" and maps["drift"] is not None and k > 0:
+                d, st = maps["drift"][k], 4
+                n = d.shape[-1]
+                xs = np.linspace(ext[0], ext[1], n)[st // 2::st]
+                ys = np.linspace(ext[3], ext[2], n)[st // 2::st]
+                xx, yy = np.meshgrid(xs, ys)
+                vmax = max(float(np.hypot(*v).max()) for v in maps["drift"]) or 1.0  # same scale every frame:
+                step_km = st * (ext[1] - ext[0]) / n                                 # the largest drift spans
+                ax.quiver(xx, yy, d[0][st // 2::st, st // 2::st], d[1][st // 2::st, st // 2::st], color="tab:red",
+                          scale_units="xy", scale=vmax / (1.5 * step_km), width=0.004)  # 1.5 arrow spacings
+                ax.text(0.02, 0.02, f"max {np.hypot(d[0], d[1]).max():.0f} km/d", transform=ax.transAxes,
+                        fontsize=7, color="tab:red", bbox=dict(fc="white", alpha=0.7, lw=0))
+            ax.set_xticks([]), ax.set_yticks([])
+            if i == 0:
+                ax.set_title(title, fontsize=9)
+            if j == 0:
+                ax.set_ylabel("CROSCIM" if who == "CROSCIM" else "Truth (N0 analysis)", fontsize=10)
+            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02).ax.tick_params(labelsize=6)
+    half = len(cols) // 2
+    lead = np.arange(len(curves["hs"]["truth"]))
+    ax = fig.add_subplot(gs[2, :half])
+    c = curves["hs"]
+    ax.fill_between(lead, c["min"], c["max"], color="tab:orange", alpha=0.25, lw=0)
+    ax.plot(lead, c["mean"], "-o", color="tab:orange", ms=3, label="CROSCIM")
+    ax.plot(lead, c["truth"], "-o", color="k", ms=3, label="Truth")
+    ax.plot(lead, c["pers"], ":", color="grey", label="Persistence")
+    ax.set_ylabel("Mean HS over the ice (m)")
+    ax2 = fig.add_subplot(gs[2, half:])
+    for (n, h), col in zip(curves["hist"].items(), ("tab:blue", "tab:green", "tab:purple", "tab:brown")):
+        ax2.plot(lead, h["mean"], "-", color=col, label=HIST_LABEL[n])
+        ax2.plot(lead, h["truth"], "--", color=col)
+    ax2.set_ylabel("Tile mean")
+    for a in (ax, ax2):
+        a.axvline(k, color="tab:red", lw=1)
+        a.set_xlabel("Lead time (days)")
+        a.set_xlim(0, len(lead) - 1)
+        a.xaxis.get_major_locator().set_params(integer=True)
+        a.grid(alpha=0.3)
+        a.legend(fontsize=7, loc="best", title="solid CROSCIM, dashed truth" if a is ax2 else None,
+                 title_fontsize=7)
+    fig.suptitle(f"Model parameters (32 km)  ·  valid {dates[k]}\nforecast from {dates[0]}, lead time {k} d  ·  "
+                 f"{meta['members']} members, w = {meta['w']:g}", fontsize=12)
+    fig.subplots_adjust(left=0.04, right=0.97, top=0.9, bottom=0.06)
+    return fig
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True, help="N1 checkpoint")
@@ -164,10 +241,10 @@ def main():
     days = D.build_batch(raw)
     dates = [str(D.EPOCH + dt.timedelta(t0 + k)) for k in range(K + 1)]
     maps, curves, boxes, info = collect(n1, days, K, args.members, args.w, n_steps, args.raw_clip, iy0, ix0)
-    meta = {"members": args.members, "w": args.w, "sit_max": info.pop("sit_max")}
+    meta = {"members": args.members, "w": args.w, "sit_max": info.pop("sit_max"), "hs_max": info.pop("hs_max")}
     with open(os.path.join(args.out, f"series_{args.start}.json"), "w") as f:
         json.dump({"tile": [iy0, ix0], "dates": dates, **info,
-                   **{f"{key}_{n}": np.asarray(v).tolist() for key, c in curves.items() for n, v in c.items()}},
+                   "curves": tolist(curves)},
                   f, indent=1)
     render(args.out, args.start, dates, maps, curves, boxes, meta, args.stills, args.fps)
 
@@ -194,6 +271,8 @@ def collect(n1, days, K, members, w, n_steps, raw_clip, iy0, ix0):
                 zc = z_c[0].float().cpu()
                 maps[who]["C"]["SIC"].append(zc[0].clamp(0, 1).numpy())
                 maps[who]["C"]["SIT"].append(zc[1].clamp_min(0).numpy())
+                for name in PARAMS:
+                    maps[who]["C"].setdefault(name, []).append(zc[Z_NAMES.index(name)].clamp_min(0).numpy())
                 maps[who]["M"]["SIC"].append(xm[0].clamp(0, 1).numpy())
                 maps[who]["M"]["SIT"].append(xm[1].clamp_min(0).numpy())
                 maps[who]["H"]["SIC"].append(xh.clamp(0, 1).numpy())
@@ -201,14 +280,21 @@ def collect(n1, days, K, members, w, n_steps, raw_clip, iy0, ix0):
     for who in ("CROSCIM", "truth"):
         del maps[who]["H"]["SIT"]
     ana_c = torch.stack(ana_c)                                          # [K+1, 12, 64, 64]
+    maps["drift"] = None
+    if n1.hparams.get("bg_advect"):  # free drift of each day t+k-1 -> t+k (km, along +x, +y)
+        with torch.no_grad():
+            maps["drift"] = [np.zeros((2, D.N_C, D.N_C))] + [
+                (drift_displacement(days[k]["f_C"][:, -2:], n1.drift[0].exp(), n1.drift[1])[0, 0] / 1e3)
+                .float().cpu().numpy() for k in range(1, K + 1)]
     traj = traj.cpu()
     w_c = days[0]["omega_c"][0].float().cpu()
     om_h = days[0]["omega_h"][:1].float().cpu()
     land_m = F.avg_pool2d(crop(om_h, o(oy), o(ox), CROP_C["M"], FM * FH)[None], FH)[0, 0].numpy() <= 0.5
     maps["land"] = {"C": w_c.numpy() <= 0.5, "M": land_m,
                     "H": crop(om_h, o(hy), o(hx), CROP_C["H"], FM * FH)[0].numpy() <= 0.5}
-    maps["extent"] = {"C": extent(iy0, ix0, D.N_C), "M": extent(iy0, ix0, CROP_C["M"], oy, ox),
-                      "H": extent(iy0, ix0, CROP_C["H"], hy, hx)}
+    maps["extent"] = {lvl: [float(v) for v in e] for lvl, e in (  # km, plain floats
+        ("C", extent(iy0, ix0, D.N_C)), ("M", extent(iy0, ix0, CROP_C["M"], oy, ox)),
+        ("H", extent(iy0, ix0, CROP_C["H"], hy, hx)))}
     boxes = {"M": maps["extent"]["M"], "H": maps["extent"]["H"]}
     fc_e, fc_v = series(traj[:, :, 0], traj[:, :, 1], w_c)             # [N, K+1]
     an_e, an_v = series(ana_c[:, 0], ana_c[:, 1], w_c)
@@ -217,9 +303,20 @@ def collect(n1, days, K, members, w, n_steps, raw_clip, iy0, ix0):
         p = fc[:, 0].mean()                                             # persistence: the members at t
         curves[key] = {"mean": fc.mean(0).numpy(), "min": fc.amin(0).numpy(), "max": fc.amax(0).numpy(),
                        "truth": an.numpy(), "pers": np.full(K + 1, float(p))}
+    ice = lambda sic: ((sic > 0.15).float() * w_c)  # noqa: E731
+    hs = lambda z: (z[..., Z_NAMES.index("HS"), :, :] * ice(z[..., 0, :, :])).sum((-2, -1)) / ice(  # noqa: E731
+        z[..., 0, :, :]).sum((-2, -1)).clamp_min(1e-6)
+    hist = lambda z, n: (z[..., Z_NAMES.index(n), :, :] * w_c).sum((-2, -1)) / w_c.sum()  # noqa: E731
+    fc_hs = hs(traj)
+    curves["hs"] = {"mean": fc_hs.mean(0).numpy(), "min": fc_hs.amin(0).numpy(), "max": fc_hs.amax(0).numpy(),
+                    "truth": hs(ana_c).numpy(), "pers": np.full(K + 1, float(fc_hs[:, 0].mean()))}
+    curves["hist"] = {n: {"mean": hist(traj, n).mean(0).numpy(), "truth": hist(ana_c, n).numpy()}
+                      for n in HIST_LABEL}
     sit_all = np.concatenate([np.ravel(v) for who in ("CROSCIM", "truth") for v in maps[who]["C"]["SIT"]])
     info = {"crops": [oy, ox, hy, hx], "members_extent": fc_e.tolist(), "members_volume": fc_v.tolist(),
-            "sit_max": max(0.5, float(np.nanpercentile(sit_all, 99)))}
+            "sit_max": max(0.5, float(np.nanpercentile(sit_all, 99))),
+            "hs_max": max(0.1, float(np.nanpercentile(np.concatenate([np.ravel(v) for who in ("CROSCIM", "truth")
+                                                                       for v in maps[who]["C"]["HS"]]), 99)))}
     return maps, curves, boxes, info
 
 
@@ -231,10 +328,11 @@ def render(out, start, dates, maps, curves, boxes, meta, stills, fps):
     from PIL import Image
     adaptive = getattr(getattr(Image, "Palette", Image), "ADAPTIVE", None)
     K = len(dates) - 1
-    for var in ("SIC", "SIT"):
+    for var in ("SIC", "SIT", "params"):
         frames = []
         for k in range(K + 1):
-            fig = draw(var, k, dates, maps, curves, boxes, meta)
+            fig = (draw_params(k, dates, maps, curves, meta) if var == "params"
+                   else draw(var, k, dates, maps, curves, boxes, meta))
             if k in stills:
                 for ext in ("png", "pdf"):
                     fig.savefig(os.path.join(out, f"still_{var}_{start}_t+{k}.{ext}"), dpi=200)

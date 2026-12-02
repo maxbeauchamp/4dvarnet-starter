@@ -501,3 +501,22 @@ def test_n1s_open_water_without_thickness(days):
     ow = zr[:, 1:, i_sic] <= D.OPEN_WATER_SIC
     assert (zr[:, 1:, i_sit][ow] == 0).all()
     assert torch.isfinite(n1s.losses(days)["loss"])
+
+
+def test_rollout_movie_params_with_drift(tmp_path):
+    import os
+    import sys
+    sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    from rollout_movie import collect, render, tolist
+    import json
+    torch.manual_seed(0)
+    n1d = LitCascadeN1(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2, increment=True,
+                       state_input=True, bg_advect=True)
+    days = [make_batch(seed=k) for k in range(3)]
+    maps, curves, boxes, info = collect(n1d, days, 2, members=2, w=0.0, n_steps=1, raw_clip=False, iy0=0, ix0=0)
+    assert len(maps["drift"]) == 3 and maps["drift"][1].shape == (2, 64, 64)
+    assert set(curves["hist"]) == {"h_ow", "h_thin", "h_mid", "h_pack"} and curves["hs"]["truth"].shape == (3,)
+    json.dumps(tolist(curves))
+    render(str(tmp_path), "2022-01-01", ["2022-01-01", "2022-01-02", "2022-01-03"], maps, curves, boxes,
+           {"members": 2, "w": 0.0, "sit_max": info["sit_max"], "hs_max": info["hs_max"]}, stills=[1], fps=2)
+    assert {"rollout_params_2022-01-01.gif", "still_params_2022-01-01_t+1.png"} <= set(os.listdir(tmp_path))
