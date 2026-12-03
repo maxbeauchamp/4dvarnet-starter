@@ -99,6 +99,16 @@ Options (v6, N1b; all False for the former checkpoints):
                censoring margin instead (N1r) made a law as wide as the margin
                at the bound, clipped by the sampler: open water gained
                +0.10 m of SIT a day.
+  extra_forcing (N1t) {ssrd, strd, tp, toa: [mean, std]}: N0 and N1 also read
+               the ERA5 radiation (ssrd, strd), precipitation (tp) and the
+               daily top-of-atmosphere insolation (data extra_forcing), new
+               input weights of e_f at zero (extend_forcing); the e_f copy in
+               N1 trains even with freeze_encoders. N1s followed the melt and
+               the freeze-up at 30-60 % of their amplitude with t2m, msl and
+               the winds as its only forcing.
+  finetune_n0  (N1t) N0 trains with N1, at lr_n0: loss + lambda_n0 x the N0
+               loss on one day of the sequence; the analyses and dense targets
+               come from its EMA (no gradient), so they move slowly.
   dense_relax_days  (N1p) tau: the dense increment target is also relaxed
                towards the analysis, + r (A_t+k-1 - z_in), r = 1 - exp(-1 / tau)
                (none: r = 0, N1o; r = 1: N1n). N1o was stable but learnt no SIC
@@ -138,7 +148,8 @@ from torch import Tensor
 import math
 
 from . import grid as g
-from .cascade import N_S, N_X, N_Z, Z_NAMES, LitCascadeN0, _warp, drift_displacement, make_ema, strict_mask, tile_pos
+from .cascade import (N_S, N_X, N_Z, Z_NAMES, LitCascadeN0, _warp, drift_displacement, extend_forcing, make_ema,
+                      strict_mask, tile_pos)
 from . import data as D
 from .data import N_C
 from .encoders import DenseEncoder
@@ -229,13 +240,20 @@ class LitCascadeN1(pl.LightningModule):
                  inc_scale_sic=None, weak_sic=True,
                  drift_init=(0.015, 15.0), warp_mode="bilinear", tobit=False,
                  dense_targets=False, dense_members=2, dense_steps=8, dense_sigma=0.05, dense_paired=False,
-                 dense_increment=False, dense_relax_days=None, tobit_margin=None, ow_thickness=False):
+                 dense_increment=False, dense_relax_days=None, tobit_margin=None, ow_thickness=False,
+                 extra_forcing=None, finetune_n0=False, lambda_n0=0.1, lr_n0=1e-5):
         super().__init__()
         self.save_hyperparameters(ignore=["n0"])
         n0 = load_n0(n0_ckpt) if n0 is None else n0
         n0.eval()
         for p in n0.parameters():
             p.requires_grad_(False)
+        if finetune_n0:  # every level, whatever the N0 phase froze (the EMA copy stays frozen)
+            n0.levels = ("C", "M", "H")
+            for p in n0.nets.parameters():
+                p.requires_grad_(True)
+        if extra_forcing is not None:
+            extend_forcing(n0, dict(extra_forcing))
         self.n0, self.nrm = n0, n0.nrm
         self.d_psi = n0.hparams.d_psi
         n_extra = (N_Z + self.d_psi if state_input else 0) + (4 if raw_obs else 0) + (N_Z + self.d_psi if bg_advect else 0)
@@ -243,6 +261,8 @@ class LitCascadeN1(pl.LightningModule):
         if freeze_encoders:
             for p in self.nets.enc.parameters():
                 p.requires_grad_(False)
+            for p in self.nets.enc.e_f.parameters() if extra_forcing is not None else ():
+                p.requires_grad_(True)  # the new forcing channels must be learnt
         self.ema = make_ema(self.nets, ema_decay)
         lo = torch.cat([self.nrm.z_lo, torch.full((1, self.d_psi, 1, 1), -float("inf"))], 1)
         hi = torch.cat([self.nrm.z_hi, torch.full((1, self.d_psi, 1, 1), float("inf"))], 1)
@@ -252,9 +272,12 @@ class LitCascadeN1(pl.LightningModule):
             self.drift = nn.Parameter(torch.tensor([math.log(drift_init[0]), math.radians(drift_init[1])]))
 
     def train(self, mode: bool = True):
-        """The frozen N0 and the EMA copy always stay in eval mode."""
+        """The frozen N0 and the EMA copy always stay in eval mode (finetune_n0:
+        the N0 nets train as in N0, their EMA stays in eval mode)."""
         super().train(mode)
         self.n0.eval()
+        if self.hparams.get("finetune_n0", False):
+            self.n0.nets.train(mode)
         self.ema.eval()
         return self
 
@@ -479,6 +502,10 @@ class LitCascadeN1(pl.LightningModule):
             self._skipped = getattr(self, "_skipped", 0) + 1
             self.log("train_skipped_steps", float(self._skipped))
             return None
+        if self.hparams.get("finetune_n0", False):
+            j = int(torch.randint(len(batch), ()))
+            out["n0_loss"] = self.n0.losses(dict(batch[j]))["loss"]
+            out["loss"] = out["loss"] + self.hparams.lambda_n0 * out["n0_loss"]
         self.log_dict({f"train_{k}": v for k, v in out.items()}, batch_size=batch[0]["omega_c"].shape[0])
         return out["loss"]
 
@@ -491,6 +518,8 @@ class LitCascadeN1(pl.LightningModule):
 
     def on_train_batch_end(self, outputs, batch, batch_idx):
         self.ema.update_parameters(self.nets)
+        if self.hparams.get("finetune_n0", False):
+            self.n0.ema.update_parameters(self.n0.nets)
 
     @torch.no_grad()
     def scores(self, days: list[dict]) -> dict:
@@ -513,6 +542,8 @@ class LitCascadeN1(pl.LightningModule):
     def _eval_step(self, batch, batch_idx, phase):
         bsz = batch[0]["omega_c"].shape[0]
         out = self.losses(batch, train=False)
+        if self.hparams.get("finetune_n0", False):  # N0 must not degrade on its own targets
+            out["n0_loss"] = self.n0.losses(dict(batch[0]), drop=False)["loss"]
         self.log_dict({f"{phase}_{k}": v for k, v in out.items()}, batch_size=bsz, sync_dist=True)
         if phase == "test" or (self.current_epoch % self.hparams.score_every == 0
                                and batch_idx < self.hparams.n_score_batches):
@@ -528,7 +559,11 @@ class LitCascadeN1(pl.LightningModule):
         params = [p for p in self.nets.parameters() if p.requires_grad]
         if self.hparams.bg_advect:
             params.append(self.drift)
-        opt = torch.optim.Adam(params, lr=self.hparams.lr, betas=tuple(self.hparams.betas))
+        groups = [{"params": params}]
+        if self.hparams.get("finetune_n0", False):
+            groups.append({"params": [p for p in self.n0.nets.parameters() if p.requires_grad],
+                           "lr": self.hparams.lr_n0})
+        opt = torch.optim.Adam(groups, lr=self.hparams.lr, betas=tuple(self.hparams.betas))
         sched = torch.optim.lr_scheduler.LinearLR(opt, start_factor=self.hparams.lr_scheduler_start_factor,
                                                   total_iters=self.hparams.lr_scheduler_iters)
         return {"optimizer": opt, "lr_scheduler": {"scheduler": sched, "interval": "step", "frequency": 1}}

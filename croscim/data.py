@@ -43,7 +43,7 @@ from torch import Tensor
 from . import grid as g
 from . import obs
 from .asip import ASIP_SIGMA_FLOOR, asip_to_m  # noqa: F401  (re-exported)
-from .layout import EPOCH, SOURCES, STORES  # noqa: F401  (re-exported)
+from .layout import EPOCH, EXTRA_SOURCES, PROJ4, SOURCES, STORES  # noqa: F401  (re-exported)
 
 N_C = 64          # tile size in C cells
 W = 15            # N0 window (days)
@@ -74,6 +74,27 @@ def date_blocks(dates) -> list[tuple[int, int]]:
     return [(to_day(str(dates[0])), to_day(str(dates[1])))]
 
 
+S0 = 1361.0  # solar constant [W m-2]
+
+
+def toa_insolation(days, x5, y5) -> np.ndarray:
+    """Daily-mean top-of-atmosphere insolation [W m-2] on the 5 km window
+    (x5, y5: projected cell centres), for each day since EPOCH: a function of
+    latitude and day of year only (circular orbit + eccentricity term)."""
+    from pyproj import Transformer
+    xx, yy = np.meshgrid(np.asarray(x5, np.float64), np.asarray(y5, np.float64))
+    lat = np.radians(Transformer.from_crs(PROJ4, "EPSG:4326", always_xy=True).transform(xx, yy)[1])
+    out = []
+    for d in days:
+        doy = (EPOCH + dt.timedelta(int(d))).timetuple().tm_yday
+        decl = np.radians(23.44) * np.sin(2 * np.pi * (284 + doy) / 365)
+        h0 = np.arccos(np.clip(-np.tan(lat) * np.tan(decl), -1.0, 1.0))  # sunset hour angle
+        q = S0 / np.pi * (1 + 0.033 * np.cos(2 * np.pi * doy / 365)) * (
+            h0 * np.sin(lat) * np.sin(decl) + np.cos(lat) * np.cos(decl) * np.sin(h0))
+        out.append(q)
+    return np.stack(out).astype(np.float32)
+
+
 def valid_tile_origins(omega_c: np.ndarray, stride: int) -> np.ndarray:
     """C-tile origins (iy0, ix0) on a `stride` lattice (the last origin is
     clamped to the domain edge) whose ocean fraction is >= MIN_TILE_OCEAN."""
@@ -87,15 +108,17 @@ def valid_tile_origins(omega_c: np.ndarray, stride: int) -> np.ndarray:
 class CascadeDataset(torch.utils.data.Dataset):
 
     def __init__(self, root, days, omega_h, origins, tiles_per_day=None, train=True, horizon=0,
-                 asip_weighted=False):
+                 asip_weighted=False, extra_forcing=False):
         self.root, self.days, self.omega_h, self.origins = root, list(days), omega_h, origins
+        # extra_forcing (N1t): item["era5x"] = (ssrd, strd, tp, TOA insolation), appended to f_C
+        self.sources = {**SOURCES, **(EXTRA_SOURCES if extra_forcing else {})}
         self.train, self.horizon, self.asip_weighted = train, horizon, asip_weighted
         self.tiles_per_day = tiles_per_day if train else len(origins)
         self._arr = None
 
     def _open(self):
         arr = {}
-        for src, names in {"asip": ("sic", "std", "acq", "m_mean", "m_w"), **SOURCES}.items():
+        for src, names in {"asip": ("sic", "std", "acq", "m_mean", "m_w"), **self.sources}.items():
             path = os.path.join(self.root, STORES[src])
             arr[src] = {k: zarr.open_array(os.path.join(path, k), mode="r") for k in names}
             arr[src]["day_index"] = {int(d): i for i, d in enumerate(zarr.open_array(os.path.join(path, "days"), mode="r")[:])}
@@ -167,12 +190,12 @@ class CascadeDataset(torch.utils.data.Dataset):
         # clip the window to the store, pad with NaN outside
         ri, rj = slice(max(i0, 0), min(i0 + N5, len(yc))), slice(max(j0, 0), min(j0 + N5, len(xc)))
         oi, oj = slice(ri.start - i0, ri.stop - i0), slice(rj.start - j0, rj.stop - j0)
-        out = np.full((len(days), len(SOURCES[src]), N5, N5), np.nan, np.float32)
+        out = np.full((len(days), len(self.sources[src]), N5, N5), np.nan, np.float32)
         have = [(k, a["day_index"][d]) for k, d in enumerate(days) if d in a["day_index"]]
         if have:
             # one read of the whole window per variable: chunks span several days
             i0, i1 = have[0][1], have[-1][1] + 1
-            for v, name in enumerate(SOURCES[src]):
+            for v, name in enumerate(self.sources[src]):
                 block = a[name][i0:i1, ri, rj]
                 for k, i in have:
                     out[k, v, oi, oj] = block[i - i0]
@@ -195,8 +218,10 @@ class CascadeDataset(torch.utils.data.Dataset):
         item = {"day": t, "iy0": iy0, "ix0": ix0, "seed": seed,
                 "asip_sic": sic, "asip_std": std, "asip_acq": acq, "asip_m": m_mean, "asip_m_w": m_w,
                 "omega_h": self.omega_h[sl_h]}
-        for src in SOURCES:
+        for src in self.sources:
             item[src], item["x5"], item["y5"] = self._read_5km(src, days, iy0, ix0)
+        if "era5x" in item:
+            item["era5x"] = np.concatenate([item["era5x"], toa_insolation(days, item["x5"], item["y5"])[:, None]], 1)
         return item
 
 
@@ -211,7 +236,7 @@ def window(it: dict, k: int) -> dict:
     out = {**it, "asip_sic": it["asip_sic"][k:k + W_H], "asip_std": it["asip_std"][k:k + W_H],
            "asip_acq": it["asip_acq"][k], "asip_m": it["asip_m"][k:k + W - 1],
            "asip_m_w": it["asip_m_w"][k:k + W - 1], "seed": it["seed"] + k}
-    out.update({src: it[src][k:k + W] for src in SOURCES})
+    out.update({src: it[src][k:k + W] for src in (*SOURCES, *EXTRA_SOURCES) if src in it})
     return out
 
 
@@ -281,7 +306,8 @@ def build_sample(it: dict, part: dict | None = None) -> dict:
     # CRISTAL Y^in as a point table (x, y, value, variable 0 = SIT / 1 = HS, day offset <= 0)
     px, py, pv, pg = _points(it["cristal"].double(), keep_in, x5, y5)
     out["pts"] = torch.stack([px, py, pv, (pg % 2).double(), (pg // 2 - (nw - 1)).double()], -1)
-    out["f_C"] = obs.grid_dense(it["era5"].double(), torch.ones((), **f64), ay, ax)[0]
+    f = torch.cat([it["era5"], it["era5x"]], 1) if "era5x" in it else it["era5"]
+    out["f_C"] = obs.grid_dense(f.double(), torch.ones((), **f64), ay, ax)[0]
 
     # ---- targets: G_l(Y^tgt) at day t ----
     sic_h, w_h = obs.grid_asip(sic[-1], std[-1], tgt_asip, ASIP_SIGMA_FLOOR)
@@ -356,14 +382,15 @@ def build_batch(batch: dict) -> list[dict]:
 class CascadeDataModule(pl.LightningDataModule):
 
     def __init__(self, root, natural_earth_zip, train_dates, val_dates, test_dates,
-                 tiles_per_day=8, dl_kw=None, horizon=0, asip_weighted_tiles=False, train_gap=None):
+                 tiles_per_day=8, dl_kw=None, horizon=0, asip_weighted_tiles=False, train_gap=None,
+                 extra_forcing=False):
         """Each split's dates: [start, end] or a list of [start, end] blocks.
         train_gap (interleaved splits, N1q): training days t whose sequence
         t..t+K comes within train_gap days of a val / test sequence are
         dropped (no shared day, a margin for the day-to-day correlation);
         None: the splits are taken as given (disjoint periods)."""
         super().__init__()
-        self.train_gap = train_gap
+        self.train_gap, self.extra_forcing = train_gap, extra_forcing  # extra_forcing: see CascadeDataset
         self.asip_weighted_tiles = asip_weighted_tiles  # training tiles drawn by ASIP coverage (fine levels)
         self.horizon = horizon  # 0: N0 batches; K: N1 sequences of K + 1 analysis days
         self.root, self.natural_earth_zip = root, natural_earth_zip
@@ -377,7 +404,7 @@ class CascadeDataModule(pl.LightningDataModule):
         if not days:
             return []
         avail = set(range(days[0], days[-1] + 1 + self.horizon))
-        for src in ("asip", *SOURCES):
+        for src in ("asip", *SOURCES, *(EXTRA_SOURCES if self.extra_forcing else ())):
             avail &= {int(d) for d in zarr.open_array(os.path.join(self.root, STORES[src], "days"), mode="r")[:]}
         days = [t for t in days if all(t + k in avail for k in range(self.horizon + 1))]
         if split == "train" and self.train_gap is not None:
@@ -395,10 +422,12 @@ class CascadeDataModule(pl.LightningDataModule):
         omega_c = g.restrict(omega_t, torch.ones_like(omega_t), g.factor("H", "C"))[0].numpy()
         self.ds["train"] = CascadeDataset(self.root, self._days("train"), omega_h,
                                           valid_tile_origins(omega_c, 1), self.tiles_per_day, train=True,
-                                          horizon=self.horizon, asip_weighted=self.asip_weighted_tiles)
+                                          horizon=self.horizon, asip_weighted=self.asip_weighted_tiles,
+                                          extra_forcing=self.extra_forcing)
         for split in ("val", "test"):
             self.ds[split] = CascadeDataset(self.root, self._days(split), omega_h,
-                                            valid_tile_origins(omega_c, N_C), train=False, horizon=self.horizon)
+                                            valid_tile_origins(omega_c, N_C), train=False, horizon=self.horizon,
+                                            extra_forcing=self.extra_forcing)
 
     def _loader(self, split, **kw):
         kw = {**self.dl_kw, **kw}

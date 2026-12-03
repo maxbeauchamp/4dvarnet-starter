@@ -50,10 +50,13 @@ from tqdm import tqdm
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from croscim.asip import M_PER_500M, asip_to_m
-from croscim.layout import EPOCH, HALF_EXTENT_M, PROJ4, SOURCES, STORES  # no torch: fast start
+from croscim.layout import EPOCH, EXTRA_SOURCES, HALF_EXTENT_M, PROJ4, SOURCES, STORES  # no torch: fast start
+
+SOURCES = {**SOURCES, **EXTRA_SOURCES}
 
 FILES = {"asip": "ASIP_L3/*.nc", "cimr": "data_noise/CIMR5km_*.nc",
-         "cristal": "out_CRISTAL/CRISTAL5km_*.nc", "era5": "atm_data/atm5km_*.nc"}
+         "cristal": "out_CRISTAL/CRISTAL5km_*.nc", "era5": "atm_data/atm5km_*.nc",
+         "era5x": "atm_data/atm5km_*.nc"}
 H = HALF_EXTENT_M
 # Few, large files (copying many small files to /SCRATCH is what costs):
 # ASIP one day x 2048^2 per chunk, chunks that are entirely missing not
@@ -174,7 +177,7 @@ def main():
     ap.add_argument("--src-root", default="/Odyssey/public/CROSCIM_dataset")
     ap.add_argument("--start", required=True)
     ap.add_argument("--end", required=True)
-    ap.add_argument("--sources", nargs="+", default=["asip", *SOURCES])
+    ap.add_argument("--sources", nargs="+", default=["asip", *(s for s in SOURCES if s not in EXTRA_SOURCES)])
     ap.add_argument("--workers", type=int, default=8,
                     help="parallel processes (1: everything in this process, to see the real error of a crash)")
     ap.add_argument("--work-dir", default=None,
@@ -237,6 +240,10 @@ def main():
         t0 = time.perf_counter()
         n_files = publish(path, dest)
         log(f"{src}: {n_files} files published to {dest}", t0)
+        if src in EXTRA_SOURCES:  # [mean, std] for model.extra_forcing (every 4th day, 1 cell in 4^2)
+            for name in SOURCES[src]:
+                v = zarr.open_array(os.path.join(dest, name), mode="r")[::4, ::4, ::4]
+                log(f"{src} norm {name}: [{np.nanmean(v)}, {np.nanstd(v)}]")
     shutil.rmtree(work_dir, ignore_errors=True)
 
 

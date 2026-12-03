@@ -66,6 +66,7 @@ Z_NAMES = X_NAMES + obs.S_NAMES
 N_X, N_Z, N_S = len(X_NAMES), len(Z_NAMES), len(obs.S_NAMES)
 D_NAMES = {"M": ("dSIC_M", "dSIT_M"), "H": ("dSIC_H",)}
 FORCING = ("t2m", "msl", "u10", "v10")
+FORCING_X = ("ssrd", "strd", "tp", "toa")  # N1t extra channels of f_C (data extra_forcing), after FORCING
 # physical bounds of each Z channel (None: unbounded)
 Z_BOUNDS = {"SIC": (0, 1), "SIT": (0, None), "HS": (0, None),
             "h_ow": (0, 1), "h_thin": (0, 1), "h_mid": (0, 1), "h_pack": (0, 1),
@@ -156,6 +157,30 @@ def _warp(x: Tensor, w: Tensor, disp: Tensor, dx: float, mode: str = "bilinear")
     return val.reshape(x.shape), den.reshape(w.shape)
 
 
+def extend_forcing(n0: "LitCascadeN0", norm: dict) -> None:
+    """N1t: N0 (nets and EMA) reads the extra forcing channels FORCING_X too,
+    with norm {name: [mean, std]}. The first layer of e_f (1 x 1 conv on the
+    W days x (forcing, validity) flattened) gets zero weights on the new
+    channels: same outputs as before until they are trained."""
+    assert tuple(norm) == FORCING_X, f"extra_forcing must give {FORCING_X} in this order"
+    n_old, n_new = len(n0.forcing), len(FORCING) + len(FORCING_X)
+    if n_old == n_new:
+        return
+    for nets in (n0.nets, n0.ema.module):
+        old = nets.e_f.net[0]
+        new = nn.Conv2d(W * (n_new + 1), old.out_channels, 1).to(old.weight)
+        w_old = old.weight.data.view(old.out_channels, W, n_old + 1)
+        w = torch.zeros(old.out_channels, W, n_new + 1, dtype=w_old.dtype, device=w_old.device)
+        w[:, :, :n_old], w[:, :, -1] = w_old[:, :, :n_old], w_old[:, :, -1]  # forcing, then validity
+        new.weight.data.copy_(w.view_as(new.weight))
+        new.bias.data.copy_(old.bias.data)
+        new.weight.requires_grad_(old.weight.requires_grad)
+        new.bias.requires_grad_(old.bias.requires_grad)
+        nets.e_f.net[0] = new
+    n0.forcing = FORCING + FORCING_X
+    n0.nrm.norm = {**n0.nrm.norm, **{k: [float(m), float(sd)] for k, (m, sd) in norm.items()}}
+
+
 class Norm(nn.Module):
     """Normalisation of the state, observations and forcing: (x - mean) / std."""
 
@@ -239,6 +264,7 @@ class LitCascadeN0(pl.LightningModule):
         super().__init__()
         self.save_hyperparameters()
         self.levels, self.pyramid = tuple(levels), pyramid
+        self.forcing = FORCING  # channels of f_C used (extended by N1t: extend_forcing)
         self.nrm = Norm(norm)
         self.nets = Nets(d, d_psi, swin, n_up_queries, raw_days, smooth_cond)
         self.ema = make_ema(self.nets, ema_decay)
@@ -320,9 +346,9 @@ class LitCascadeN0(pl.LightningModule):
         else:
             up_m, m_um = torch.zeros_like(a_cimr), torch.zeros_like(m_cimr)
 
-        f = b["f_C"]
+        f = b["f_C"][:, :, :len(self.forcing)]
         ok = torch.isfinite(f).all(2)
-        x = torch.cat([torch.nan_to_num(nrm(f, FORCING, 2)) * ok[:, :, None], ok[:, :, None].to(f)], 2)
+        x = torch.cat([torch.nan_to_num(nrm(f, self.forcing, 2)) * ok[:, :, None], ok[:, :, None].to(f)], 2)
         f_enc = nets.e_f(x.flatten(1, 2), torch.ones_like(m_cimr))
         h_c = nets.fuse_c(a_cimr, a_pc, up_m, f_enc, m_cimr[:, None].to(f), m_pc[:, None].to(f), m_um[:, None].to(f))
         return {"h_C": h_c, "m_C": m_cimr | m_pc | m_um, "f": f_enc, "h_M": h_m, "m_M": mask_m,

@@ -98,7 +98,8 @@ def main():
     omega_h = ocean_fraction_h(os.path.join(REPO, "assets", "ne_10m_land.zip"))
     omega_t = torch.from_numpy(omega_h)
     omega_c = g.restrict(omega_t, torch.ones_like(omega_t), g.factor("H", "C"))[0].numpy()
-    dm = D.CascadeDataModule(args.root, None, *[[args.start, args.end]] * 3, horizon=K)
+    dm = D.CascadeDataModule(args.root, None, *[[args.start, args.end]] * 3, horizon=K,
+                             extra_forcing="toa" in n1.n0.forcing)
     starts = dm._days("val")
     if not starts:
         raise SystemExit(f"no start date t in [{args.start}, {args.end}] with t..t+{K} in the stores")
@@ -110,7 +111,8 @@ def main():
         tic = time.perf_counter()
         date = str(D.EPOCH + dt.timedelta(t0_day))
         iy0, ix0 = best_tile(args.root, t0_day, omega_c)
-        ds = D.CascadeDataset(args.root, [t0_day], omega_h, np.array([[iy0, ix0]]), train=False, horizon=K)
+        ds = D.CascadeDataset(args.root, [t0_day], omega_h, np.array([[iy0, ix0]]), train=False, horizon=K,
+                                extra_forcing="toa" in n1.n0.forcing)
         raw = {k: v.to(dev) for k, v in torch.utils.data.default_collate([ds[0]]).items()}
         days = D.build_batch(raw)
         with torch.no_grad(), amp:

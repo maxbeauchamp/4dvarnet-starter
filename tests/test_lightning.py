@@ -25,7 +25,8 @@ class _SyntheticDM(D.CascadeDataModule):
         origins = np.array([[IY0, IX0]])
         for split in ("train", "val", "test"):
             self.ds[split] = D.CascadeDataset(self.root, self._days(split), omega_h, origins,
-                                              tiles_per_day=1, train=split == "train", horizon=self.horizon)
+                                              tiles_per_day=1, train=split == "train", horizon=self.horizon,
+                                              extra_forcing=self.extra_forcing)
 
 
 def _trainer(path):
@@ -54,3 +55,21 @@ def test_fit_n0_then_n1(tmp_path):
     tr.fit(n1, datamodule=dm1)
     tr.test(n1, datamodule=dm1)
     assert "test_rmse_SIC_k2" in tr.callback_metrics
+
+
+def test_fit_n1t_extra_forcing_and_n0_finetune(tmp_path):
+    from croscim.cascade import FORCING_X
+    root = str(tmp_path / "stores")
+    _write_stores(root)
+    first = str(np.datetime64("1970-01-01") + np.timedelta64(DAYS[-3], "D"))
+    dm = _SyntheticDM(root, None, [first, first], [first, first], [first, first], dl_kw={"batch_size": 1}, horizon=2,
+                      extra_forcing=True)
+    n0 = make_model()
+    w0 = n0.ema.module.e_cimr.net[0].weight.clone()
+    n1 = LitCascadeN1(n0=n0, swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2,
+                      extra_forcing={k: [0.0, 1.0] for k in FORCING_X}, finetune_n0=True)
+    tr = _trainer(str(tmp_path / "logs"))
+    tr.fit(n1, datamodule=dm)
+    assert torch.isfinite(torch.tensor(tr.callback_metrics["train_n0_loss"].item()))
+    assert "val_n0_loss" in tr.callback_metrics
+    assert not torch.equal(n0.ema.module.e_cimr.net[0].weight, w0)  # the N0 EMA follows the fine-tune

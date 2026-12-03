@@ -57,7 +57,8 @@ def main():
     omega_c = g.restrict(omega_t, torch.ones_like(omega_t), g.factor("H", "C"))[0].numpy()
     t0 = D.to_day(args.start)
     iy0, ix0 = best_tile(args.root, t0, omega_c)
-    ds = D.CascadeDataset(args.root, [t0], omega_h, np.array([[iy0, ix0]]), train=False, horizon=K)
+    ds = D.CascadeDataset(args.root, [t0], omega_h, np.array([[iy0, ix0]]), train=False, horizon=K,
+                                extra_forcing="toa" in n1.n0.forcing)
     raw = {k: v.to(dev) for k, v in torch.utils.data.default_collate([ds[0]]).items()}
     days = D.build_batch(raw)
     ocean = days[0]["omega_c"][0] > 0

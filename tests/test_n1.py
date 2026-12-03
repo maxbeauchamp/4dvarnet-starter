@@ -520,3 +520,38 @@ def test_rollout_movie_params_with_drift(tmp_path):
     render(str(tmp_path), "2022-01-01", ["2022-01-01", "2022-01-02", "2022-01-03"], maps, curves, boxes,
            {"members": 2, "w": 0.0, "sit_max": info["sit_max"], "hs_max": info["hs_max"]}, stills=[1], fps=2)
     assert {"rollout_params_2022-01-01.gif", "still_params_2022-01-01_t+1.png"} <= set(os.listdir(tmp_path))
+
+
+def test_n1t_extra_forcing_and_n0_finetune(days):
+    from croscim.cascade import FORCING_X
+    norm = {k: [0.0, 1.0] for k in FORCING_X}
+    gen = torch.Generator().manual_seed(3)
+    days8 = [{**b, "f_C": torch.cat([b["f_C"], torch.rand(*b["f_C"].shape, generator=gen)], 2)} for b in days]
+    torch.manual_seed(0)
+    n0 = make_model()
+    ref = n0.encode(n0.nets, dict(days[0]))["f"]
+    n1t = LitCascadeN1(n0=n0, swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2, extra_forcing=norm,
+                       finetune_n0=True)
+    # zero weights on the new channels: N0 encodes the 8-channel forcing as it did the 4 first
+    assert n0.forcing[-4:] == FORCING_X and n0.nets.e_f.net[0].in_channels == 15 * 9
+    assert torch.allclose(n0.encode(n0.nets, dict(days8[0]))["f"], ref, atol=1e-5)
+    assert torch.allclose(n0.encode(n0.ema.module, dict(days8[0]))["f"], ref, atol=1e-5)
+    assert all(p.requires_grad for p in n1t.nets.enc.e_f.parameters())
+    assert not any(p.requires_grad for p in n1t.nets.enc.e_cimr.parameters())
+    assert all(p.requires_grad for p in n0.nets.parameters()) and not any(p.requires_grad for p in n0.ema.parameters())
+    n1t.train()
+    assert n0.nets.training and not n0.ema.training
+    opt = n1t.configure_optimizers()["optimizer"]
+    assert [g["initial_lr"] for g in opt.param_groups] == [n1t.hparams.lr, 1e-5]
+    n1t.log = n1t.log_dict = lambda *a, **k: None
+    loss = n1t.training_step(days8, 0)
+    assert torch.isfinite(loss)
+    loss.backward()
+    w = n0.nets.e_f.net[0].weight.grad.view(-1, 15, 9)
+    assert w[:, :, 4:8].abs().sum() > 0  # the new channels learn
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in n0.nets.gen.parameters())
+    # checkpoint round trip: a fresh N1t (built from the original N0) takes the state
+    torch.manual_seed(0)
+    n1b = LitCascadeN1(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2,
+                       extra_forcing=norm, finetune_n0=True)
+    n1b.load_state_dict(n1t.state_dict())

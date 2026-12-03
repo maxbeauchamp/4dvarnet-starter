@@ -56,7 +56,7 @@ def _write_stores(root):
     # 5 km grid like the CIMR / CRISTAL / atm files (x: -3847500.., y: 2472500..)
     xc = -3_847_500.0 + 5_000.0 * np.arange(1520)
     yc = 2_472_500.0 - 5_000.0 * np.arange(1475)
-    for src, names in D.SOURCES.items():
+    for src, names in {**D.SOURCES, **D.EXTRA_SOURCES}.items():
         path = os.path.join(root, D.STORES[src])
         for name in names:
             a = zarr.open_array(os.path.join(path, name), mode="w", shape=(nd, 1475, 1520),
@@ -103,6 +103,27 @@ def test_item_shapes(raw):
     assert raw["omega_h"].shape == (2048, 2048)
     # rows beyond the store (y > 2475 km) come back as missing
     assert torch.isnan(raw["cimr"][:, :, :100]).all() and torch.isfinite(raw["cimr"][:, :, 200]).all()
+
+
+def test_extra_forcing_appends_radiation_precipitation_and_insolation(stores, raw):
+    """N1t: f_C = era5 (4) + era5x (ssrd, strd, tp) + TOA insolation; era5 channels unchanged."""
+    ds = D.CascadeDataset(*stores[:1], [DAYS[-1]], stores[1], np.array([[IY0, IX0]]), train=False, extra_forcing=True)
+    it = {k: v[0] for k, v in torch.utils.data.default_collate([ds[0]]).items()}
+    assert it["era5x"].shape == (D.W, 4, D.N5, D.N5) and torch.equal(torch.nan_to_num(it["era5"]),
+                                                                       torch.nan_to_num(raw["era5"]))
+    toa = it["era5x"][:, 3]
+    assert torch.isfinite(toa).all() and (toa >= 0).all()  # also beyond the 5 km stores
+    assert torch.allclose(toa, torch.from_numpy(D.toa_insolation(range(DAYS[0], DAYS[-1] + 1), it["x5"], it["y5"])))
+    f = D.build_sample(D.window(it, 0))["f_C"]
+    assert f.shape[1] == 8 and torch.equal(torch.nan_to_num(f[:, :4]), torch.nan_to_num(D.build_sample(D.window(raw, 0))["f_C"]))
+
+
+def test_toa_insolation():
+    y = np.array([0.0, -3_000_000.0])  # the pole, ~63 N (x = 0)
+    q = lambda date: D.toa_insolation([D.to_day(date)], [0.0], y)[0, :, 0]
+    assert abs(q("2022-06-21")[0] - 524) < 3                 # pole at the summer solstice
+    assert q("2022-12-21")[0] == 0 and q("2022-12-21")[1] < 30  # polar night; low sun further south
+    assert q("2022-03-20")[0] < 10 and 150 < q("2022-03-20")[1] < 200
 
 
 def test_horizon_item_windows_match_n0_items(stores, raw):

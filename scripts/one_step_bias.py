@@ -136,7 +136,8 @@ def main():
     for start in args.start:
         t0 = D.to_day(start)
         iy0, ix0 = best_tile(args.root, t0, omega_c)
-        ds = D.CascadeDataset(args.root, [t0], omega_h, np.array([[iy0, ix0]]), train=False, horizon=args.days)
+        ds = D.CascadeDataset(args.root, [t0], omega_h, np.array([[iy0, ix0]]), train=False, horizon=args.days,
+                                extra_forcing="toa" in n1.n0.forcing)
         raw = {k: v.to(dev) for k, v in torch.utils.data.default_collate([ds[0]]).items()}
         days = D.build_batch(raw)
         for w in args.w:
