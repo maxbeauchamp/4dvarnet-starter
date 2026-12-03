@@ -9,7 +9,7 @@
 #     its EMA. Watch train / val_n0_loss: it must not rise.
 # N1s followed the melt and the freeze-up at 30-60 % of their amplitude (one step and 30-day
 # movies: May extent, snow and h_pack changed too little) with t2m, msl, u10, v10 only.
-# [mean, std] of ssrd, strd, tp: printed by the era5x conversion ("era5x norm ..."); TOA:
+# [mean, std] of ssrd, strd (W m-2), tp (m s-1?): printed by the era5x conversion of 2022 ("era5x norm ..."); TOA:
 # 2022, whole domain.
 #
 # N1s = N1q + open water without thickness (model.ow_thickness): no SIT / HS loss where the
@@ -100,7 +100,7 @@ phases:
                 "datamodule.train_gap=3",
                 "model.ow_thickness=true",
                 "datamodule.extra_forcing=true",
-                "model.extra_forcing={ssrd:[SSRD_MEAN,SSRD_STD],strd:[STRD_MEAN,STRD_STD],tp:[TP_MEAN,TP_STD],toa:[206.77,177.42]}",
+                "model.extra_forcing={ssrd:[95.18,101.16],strd:[250.47,62.76],tp:[1.854e-08,4.114e-08],toa:[206.77,177.42]}",
                 "model.finetune_n0=true", "model.lambda_n0=0.1", "model.lr_n0=1e-5"]
     trainer: {max_epochs: 25, limit_train_batches: 400, limit_val_batches: 20}
 
