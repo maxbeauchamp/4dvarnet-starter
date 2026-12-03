@@ -609,6 +609,28 @@ methods:
         log_dir: logs_VarDynCM_crps_sic_grad_icmlvs
         params:
           MAX_TIME: 00:03:00:00
+  VarDynCM_icmlvs05_sic:
+    generative: true
+    n_samples_metrics: 20
+    params:
+      MAX_EPOCHS: 40
+      COND_MODE: grad
+      LAMBDA_SELF: 0.1
+      GRID_REFINE: *id001
+      RUN_TAG: _icmlvs05
+      WARM_FROM: logs_VarDynCM_crps_sic_grad_icml
+      SELECT_BY_VAL: true
+      FRAME_GRID: true
+      GRAD_TARGET: future
+      GRAD_DROP: 0.2
+      LAMBDA_SP_TW: 1.0
+      LAMBDA_VS: 0.5
+    xp:
+      SIC:
+        notebook: Notebook_consistency_model_VarDynCM_sic.ipynb
+        log_dir: logs_VarDynCM_crps_sic_grad_icmlvs05
+        params:
+          MAX_TIME: 00:03:00:00
 xp_notebook_dir:
   GP: Notebooks_GP
   SIC: Notebooks_SIC
