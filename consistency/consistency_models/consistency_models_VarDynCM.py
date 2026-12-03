@@ -239,10 +239,13 @@ def _compute_physical_grad_J(
     # transition x_k -> x_{k+1} needs: Doob h-transform direction grad log p(y_{k+1} | .), evaluated at x_k), without
     # the prior term. Default ("current"): misfit to the current frame + prior (submitted VarDynCM).
     future = os.environ.get("VARDYNCM_GRAD_TARGET", "current") == "future"
+    # VARDYNCM_GRAD_LAST=current (ICML, SIC): the last frame, which has no next frame, receives the gradient of the
+    # misfit to its own observations instead of a null gradient
+    last_current = future and os.environ.get("VARDYNCM_GRAD_LAST", "zero") == "current"
     if future:
         step = float(spinup_boundary) / max(C_y - 1, 1)
         has_next = (t_snap - step) > -1e-6
-        t_snap = (t_snap - step).clamp(min=0.0)
+        t_snap = torch.where(has_next, t_snap - step, t_snap) if last_current else (t_snap - step).clamp(min=0.0)
     with torch.enable_grad():
         Jo   = obs_cost(xl_Jo.to(cost_dtype), y_f.to(cost_dtype), t_snap.to(cost_dtype))
         g_Jo = torch.autograd.grad(Jo.float(), xl_Jo, create_graph=False, allow_unused=True)[0]
@@ -260,7 +263,8 @@ def _compute_physical_grad_J(
     g_Jo = g_Jo.detach()
     g_Jb = g_Jb.detach()
     if future:
-        g_Jo = g_Jo * has_next.view(-1, 1, 1, 1).to(g_Jo.dtype)
+        if not last_current:
+            g_Jo = g_Jo * has_next.view(-1, 1, 1, 1).to(g_Jo.dtype)
         return (g_Jo / g_Jo.std().clamp(min=1e-8)).to(dtype=x.dtype)
     _sig = float(os.environ.get("VARDYNCM_GRAD_SMOOTH", "0") or 0)
     if _sig > 0:   # (rebuttal) B^{1/2}-like preconditioning: Gaussian smoothing of the (track-supported) obs gradient

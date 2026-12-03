@@ -176,6 +176,14 @@
    "gate": "status == 'ok'",
    "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp SIC --method VarDynCM_icmlvs05_sic --reset && python run_training.py --xp SIC --method VarDynCM_icmlvs05_sic --reset && python run_metrics.py --xp SIC --method VarDynCM_icmlvs05_sic --set FIG_DUMP=True --set CLIP_PHYS=True --set EVAL_TAG=_clip --out-tag _clip && python ../scripts/sic_member_diag.py --glob 'results/SIC/figdump/VarDynCM_sic_icmlvs05_clip_win*.npz' --out results/SIC/diag_members_icmlvs05_clip.csv",
    "note": "SIC fix 3b: variogram score weight 0.5 (weight 2: SSR 0.52), from sic_vardyncm_icml; evaluated with the projection"
+  },
+  {
+   "id": "sic_vardyncm_icmlvs05L",
+   "lane": 1,
+   "time": "10:00:00",
+   "gate": "status == 'ok'",
+   "cmd": "cd consistency/sbatch_submission && MAX_EPOCHS_OVERRIDE=1 python run_training.py --xp SIC --method VarDynCM_icmlvs05L_sic --reset && python run_training.py --xp SIC --method VarDynCM_icmlvs05L_sic --reset && python run_metrics.py --xp SIC --method VarDynCM_icmlvs05L_sic --set FIG_DUMP=True --set CLIP_PHYS=True --set EVAL_TAG=_clip --out-tag _clip && python ../scripts/sic_member_diag.py --glob 'results/SIC/figdump/VarDynCM_sic_icmlvs05L_clip_win*.npz' --out results/SIC/diag_members_icmlvs05L_clip.csv",
+   "note": "SIC fix 4: last frame receives the gradient of its own misfit (no next frame), from sic_vardyncm_icmlvs05"
   }
  ]
 }
