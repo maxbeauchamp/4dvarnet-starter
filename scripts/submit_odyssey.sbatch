@@ -52,7 +52,7 @@ shift
 cd "$SLURM_SUBMIT_DIR"
 
 DATA_ROOT=/Odyssey/public/CROSCIM_dataset
-ZARR_STORES=(ASIP_L3_zarr data_noise_zarr out_CRISTAL_zarr atm_data_zarr)
+ZARR_STORES=(ASIP_L3_zarr data_noise_zarr out_CRISTAL_zarr atm_data_zarr atm_extra_zarr)
 ROOT_OVERRIDE=()
 scratch_dir=/SCRATCH/$USER/$SLURM_JOB_ID
 cleanup() {
