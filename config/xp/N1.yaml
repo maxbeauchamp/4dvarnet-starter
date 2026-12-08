@@ -82,6 +82,7 @@ model:
   warp_mode: bilinear  # interpolation of the free-drift move (N1g: bicubic, less diffusive)
   tobit: false         # Tobit censoring of the targets at a bound (N1h); false: former CROSCIM rule
   tobit_margin: null    # N1r: {SIC: .., SIT: .., HS: ..} physical width of the censored interval at a bound
+  tobit_vars: null      # N1u: channels censored by tobit (null: all); [SIC]: SIT / HS zero targets are plain values
   ow_thickness: false  # N1s: no SIT / HS loss over open-water targets, SIT = HS = 0 where SIC <= 0.05 after each step
   extra_forcing: null  # N1t: {ssrd, strd, tp, toa: [mean, std]}, with datamodule.extra_forcing=true
   finetune_n0: false   # N1t: N0 trains with N1 (loss + lambda_n0 x N0 loss of one day), at lr_n0

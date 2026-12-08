@@ -62,7 +62,7 @@ class Generator(nn.Module):
     def loss(self, z1: Tensor, m: Tensor, cond: Tensor, valid: Tensor, floor: Optional[Tensor] = None,
              lo: Optional[Tensor] = None, hi: Optional[Tensor] = None, proj: Proj = None,
              noise: Optional[Tensor] = None, t: Optional[Tensor] = None, tobit: bool = False,
-             margin: Optional[Tensor] = None):
+             margin: Optional[Tensor] = None, censor: Optional[Tensor] = None):
         """Masked NLL of the velocity; m is a mask or per-pixel weights (weighted
         mean per channel). Returns (per-channel loss [C], channel has-data
         flags [C], one-step prediction z1_hat, pseudo-time t).
@@ -77,7 +77,10 @@ class Generator(nn.Module):
         censored target is the interval [lo - margin, lo] (or [hi, hi +
         margin]): a prediction just past the bound stays free, one far past it
         is penalised (plain Tobit let open-water predictions sink far below 0
-        and pulled the thin ice next to them down)."""
+        and pulled the thin ice next to them down).
+        censor (with tobit; bool, broadcast on z1, None: every channel): the
+        channels censored at their bounds; the others score a target at a bound
+        as any value (plain NLL, no censoring rule)."""
         t = sample_uniform_time(z1) if t is None else t
         eps = torch.randn_like(z1) if noise is None else noise
         if proj is not None:
@@ -97,7 +100,8 @@ class Generator(nn.Module):
             if margin is not None:
                 d = margin / ((1 - t) * sigma)                  # the margin in units of r
                 at_lo, at_hi = neglog_interval(r, r - d), neglog_interval(r + d, r)
-            nll = torch.where(z1 <= lo + 1e-4, at_lo, torch.where(z1 >= hi - 1e-4, at_hi, nll))
+            c = torch.ones_like(z1, dtype=torch.bool) if censor is None else censor
+            nll = torch.where(c & (z1 <= lo + 1e-4), at_lo, torch.where(c & (z1 >= hi - 1e-4), at_hi, nll))
         elif lo is not None:
             # censoring at the bounds (same rule as the former CROSCIM FM model)
             nll = torch.where(z_pred <= lo, neglogcdf(-r), torch.where(z_pred >= hi, neglogcdf(r), nll))

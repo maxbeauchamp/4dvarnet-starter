@@ -555,3 +555,26 @@ def test_n1t_extra_forcing_and_n0_finetune(days):
     n1b = LitCascadeN1(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2,
                        extra_forcing=norm, finetune_n0=True)
     n1b.load_state_dict(n1t.state_dict())
+
+
+def test_n1u_tobit_only_on_sic(days, monkeypatch):
+    torch.manual_seed(0)
+    n1u = LitCascadeN1(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2, increment=True,
+                       inc_scale=0.2, tobit=True, ow_thickness=True, tobit_vars=["SIC"])
+    c = n1u.tobit_censor()
+    assert c[0, Z_NAMES.index("SIC"), 0, 0] and not c[0, Z_NAMES.index("SIT"), 0, 0] and c.sum() == 1
+    # one pixel, target at the lower bound, prediction far below it: censored (Tobit) costs ~0,
+    # uncensored scores it as a plain value
+    gen = n1u.nets.gen
+    z1, lo, hi = torch.zeros(1, 1, 1, 1), torch.zeros(1, 1, 1, 1), torch.full((1, 1, 1, 1), 10.0)
+    t, eps = torch.full((1, 1, 1, 1), 0.5), torch.zeros(1, 1, 1, 1)
+    monkeypatch.setattr(gen.net, "forward", lambda x, **k: torch.full_like(x[:, :1], -6.0))
+    monkeypatch.setattr(gen, "n_state", 1, raising=False)
+    one = torch.ones(1, 1, 1, 1, dtype=torch.bool)
+
+    def nll(censor):
+        return gen.loss(z1, one, torch.zeros(1, 0, 1, 1), one, None, lo, hi, noise=eps, t=t, tobit=True,
+                        censor=censor)[0][0]
+    assert torch.allclose(nll(one), nll(None)) and nll(~one) > nll(one) + 1.0
+    monkeypatch.undo()
+    assert torch.isfinite(n1u.losses(days)["loss"])

@@ -99,6 +99,15 @@ Options (v6, N1b; all False for the former checkpoints):
                censoring margin instead (N1r) made a law as wide as the margin
                at the bound, clipped by the sampler: open water gained
                +0.10 m of SIT a day.
+  tobit_vars   (N1u) the Z channels censored by tobit (None: all). One step
+               of N1s / N1t from the analysis: the raw (unbounded) samples of
+               thin and edge ice SIT fell 0.04-0.12 m / day too fast in March,
+               July and November (freeze-up: target +0.017, raw -0.05 to -0.06),
+               27-50 % of them below 0; the sampler bounds even pulled them
+               up: the learnt law, not the sampling. Tobit lets a zero SIT target
+               push the latent law below 0 at no cost; with ow_thickness the
+               open water no longer needs it (SIT = 0 there after each step).
+               ["SIC"]: SIT / HS targets at 0 are plain values.
   extra_forcing (N1t) {ssrd, strd, tp, toa: [mean, std]}: N0 and N1 also read
                the ERA5 radiation (ssrd, strd), precipitation (tp) and the
                daily top-of-atmosphere insolation (data extra_forcing), new
@@ -241,7 +250,7 @@ class LitCascadeN1(pl.LightningModule):
                  drift_init=(0.015, 15.0), warp_mode="bilinear", tobit=False,
                  dense_targets=False, dense_members=2, dense_steps=8, dense_sigma=0.05, dense_paired=False,
                  dense_increment=False, dense_relax_days=None, tobit_margin=None, ow_thickness=False,
-                 extra_forcing=None, finetune_n0=False, lambda_n0=0.1, lr_n0=1e-5):
+                 extra_forcing=None, finetune_n0=False, lambda_n0=0.1, lr_n0=1e-5, tobit_vars=None):
         super().__init__()
         self.save_hyperparameters(ignore=["n0"])
         n0 = load_n0(n0_ckpt) if n0 is None else n0
@@ -343,6 +352,16 @@ class LitCascadeN1(pl.LightningModule):
         std = torch.cat([self.nrm.z_std, torch.ones_like(self.lo[:, N_Z:])], 1)
         return phys / std / (self.inc_sc() if self.hparams.increment else 1.0)
 
+    def tobit_censor(self) -> Tensor | None:
+        """Channels censored by tobit (tobit_vars; None: all): [1, N_Z + d_psi, 1, 1] bool."""
+        tv = self.hparams.get("tobit_vars")
+        if tv is None:
+            return None
+        c = torch.zeros(1, self.lo.shape[1], 1, 1, dtype=torch.bool, device=self.lo.device)
+        for name in tv:
+            c[:, Z_NAMES.index(name)] = True
+        return c
+
     def drop_ow_thickness(self, z1: Tensor, m: Tensor) -> Tensor:
         """Mask m without the SIT / HS pixels whose SIC target (normalised z1) is open water."""
         i_sic = Z_NAMES.index("SIC")
@@ -429,7 +448,8 @@ class LitCascadeN1(pl.LightningModule):
             z1, lo, hi = torch.where(m, (z1 - base) / sc, 0.0), (lo - base) / sc, (hi - base) / sc
             floor = floor / sc
         per_ch, has, _, _ = self.nets.gen.loss(z1, m, cond, valid, floor, lo, hi, noise=noise, t=t,
-                                                tobit=hp.get("tobit", False), margin=self.tobit_margin())
+                                                tobit=hp.get("tobit", False), margin=self.tobit_margin(),
+                                                censor=self.tobit_censor())
         out = {"X": channel_mean(per_ch[:N_X], has[:N_X]), "S": channel_mean(per_ch[N_X:N_Z], has[N_X:N_Z]),
                "psi": channel_mean(per_ch[N_Z:], has[N_Z:])}
         out["loss"] = out["X"] + self.hparams.lambda_s * out["S"] + self.hparams.lambda_psi * out["psi"]
