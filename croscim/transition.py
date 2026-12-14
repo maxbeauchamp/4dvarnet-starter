@@ -108,6 +108,13 @@ Options (v6, N1b; all False for the former checkpoints):
                push the latent law below 0 at no cost; with ow_thickness the
                open water no longer needs it (SIT = 0 there after each step).
                ["SIC"]: SIT / HS targets at 0 are plain values.
+  lambda_sic   (N1v) weight of the SIC NLL in L_X (the SIT / HS terms keep 1;
+               L_X stays the mean over the channels with data, so the logged
+               X / loss are not comparable with lambda_sic = 1). One step of
+               N1u / N1u2 from the analysis: SIT fixed, but the raw SIC
+               tendency fell to ~20 % of the target on thin / edge ice in March
+               (N1t ~75 %) and ~25 % at the November edge; 25 more epochs
+               (N1u2, converged) brought July to ~70 % only.
   extra_forcing (N1t) {ssrd, strd, tp, toa: [mean, std]}: N0 and N1 also read
                the ERA5 radiation (ssrd, strd), precipitation (tp) and the
                daily top-of-atmosphere insolation (data extra_forcing), new
@@ -250,7 +257,8 @@ class LitCascadeN1(pl.LightningModule):
                  drift_init=(0.015, 15.0), warp_mode="bilinear", tobit=False,
                  dense_targets=False, dense_members=2, dense_steps=8, dense_sigma=0.05, dense_paired=False,
                  dense_increment=False, dense_relax_days=None, tobit_margin=None, ow_thickness=False,
-                 extra_forcing=None, finetune_n0=False, lambda_n0=0.1, lr_n0=1e-5, tobit_vars=None):
+                 extra_forcing=None, finetune_n0=False, lambda_n0=0.1, lr_n0=1e-5, tobit_vars=None,
+                 lambda_sic=1.0):
         super().__init__()
         self.save_hyperparameters(ignore=["n0"])
         n0 = load_n0(n0_ckpt) if n0 is None else n0
@@ -450,7 +458,10 @@ class LitCascadeN1(pl.LightningModule):
         per_ch, has, _, _ = self.nets.gen.loss(z1, m, cond, valid, floor, lo, hi, noise=noise, t=t,
                                                 tobit=hp.get("tobit", False), margin=self.tobit_margin(),
                                                 censor=self.tobit_censor())
-        out = {"X": channel_mean(per_ch[:N_X], has[:N_X]), "S": channel_mean(per_ch[N_X:N_Z], has[N_X:N_Z]),
+        per_x = per_ch[:N_X]
+        if hp.get("lambda_sic", 1.0) != 1.0:  # N1v: weight of the SIC NLL
+            per_x = per_x * per_x.new_tensor([hp.lambda_sic] + [1.0] * (N_X - 1))
+        out = {"X": channel_mean(per_x, has[:N_X]), "S": channel_mean(per_ch[N_X:N_Z], has[N_X:N_Z]),
                "psi": channel_mean(per_ch[N_Z:], has[N_Z:])}
         out["loss"] = out["X"] + self.hparams.lambda_s * out["S"] + self.hparams.lambda_psi * out["psi"]
         return out

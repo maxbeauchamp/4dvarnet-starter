@@ -578,3 +578,23 @@ def test_n1u_tobit_only_on_sic(days, monkeypatch):
     assert torch.allclose(nll(one), nll(None)) and nll(~one) > nll(one) + 1.0
     monkeypatch.undo()
     assert torch.isfinite(n1u.losses(days)["loss"])
+
+
+
+def test_n1v_lambda_sic_weights_only_sic(days, monkeypatch):
+    # fixed per-channel NLL (1, 2, 3, ...): L_X = mean(1, 2, 3) = 2 at lambda_sic = 1,
+    # mean(3 x 1, 2, 3) = 8 / 3 at 3; S / psi unchanged
+    def x_loss(lam):
+        torch.manual_seed(0)
+        n1 = LitCascadeN1(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2,
+                          increment=True, inc_scale=0.2, tobit=True, ow_thickness=True, tobit_vars=["SIC"],
+                          lambda_sic=lam)
+        n_ch = n1.lo.shape[1]
+        per_ch, has = torch.arange(1.0, n_ch + 1.0), torch.ones(n_ch, dtype=torch.bool)
+        monkeypatch.setattr(n1.nets.gen, "loss", lambda *a, **k: (per_ch, has, None, None))
+        out = n1.losses(days)
+        monkeypatch.undo()
+        return out
+    o1, o3 = x_loss(1.0), x_loss(3.0)
+    assert torch.isclose(o3["X_k1"] / o1["X_k1"], torch.tensor(4.0 / 3))
+    assert torch.isclose(o3["S_k1"], o1["S_k1"])
