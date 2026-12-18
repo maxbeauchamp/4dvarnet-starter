@@ -23,6 +23,13 @@ Reading: raw unbiased, raw_clip / bounded biased up -> rectification at the
 bound (clipping a too wide law); raw already biased -> the learnt conditional
 mean is wrong (loss / floor / scale).
 
+--chain K (N1v: one step creates neither ice speckle next to the edge nor
+pack erosion, yet 7-day rollouts grow the extent and lose pack SIC): also K
+chained bounded steps from A_t (members = rollouts, croscim.rollout), classes of
+A_t, per lead k against A_t+k (paired analyses): SIC bias of the ensemble mean,
+member spread, p15 / p90 vs tgt_p15 / tgt_p90, and the same for the drift-only
+chain (zero increment: the state moved by the free drift each day).
+
 Usage:
     sbatch scripts/submit_odyssey.sbatch scripts/one_step_bias.py --ckpt <N1 .ckpt> \\
         --start 2022-03-05 2022-10-05 2022-11-05 2022-12-05 --out <dir>
@@ -43,7 +50,7 @@ sys.path.append(REPO)
 sys.path.append(os.path.join(REPO, "scripts"))
 
 from croscim.cascade import N_Z, Z_NAMES  # noqa: E402
-from croscim.rollout import project_s  # noqa: E402
+from croscim.rollout import project_s, rollout  # noqa: E402
 
 I_SIC, I_SIT = Z_NAMES.index("SIC"), Z_NAMES.index("SIT")
 VARIANTS = ("bounded", "raw", "raw_clip")
@@ -116,6 +123,39 @@ def pair_stats(n1, b0: dict, b1: dict, seed: int, members: int, w: float, ana_st
     return out
 
 
+@torch.no_grad()
+def chain_stats(n1, days: list, seed: int, members: int, w: float, ana_steps: int, n_steps: int, k_max: int) -> dict:
+    """K chained steps from A_t: per class of A_t, per lead, model and drift-only vs A_t+k."""
+    dev = days[0]["omega_c"].device
+    ana = [n1.analysis(b, ana_steps, torch.Generator(dev).manual_seed(seed)) for b in days[:k_max + 1]]
+    a = [project_s(z.float()) for z, _ in ana]
+    psi0 = ana[0][1]
+    ens = torch.stack([rollout(n1, days, k_max, w=w, seed=10_007 * seed + s, z0=a[0], psi0=psi0,
+                               sampler_steps=n_steps)[0][0]
+                       for s in range(members)])                        # [M, K + 1, N_Z, H, W]
+    zd, psi, drift = a[0], psi0, [a[0][0]]
+    for k in range(1, k_max + 1):
+        zd = project_s(n1.nrm.z_inv(n1.base(days[k], zd, psi)[:, :N_Z]).float())
+        drift.append(zd[0])
+    ocean = days[0]["omega_c"][0] > 0
+    out = {}
+    for name, m in classes(a[0], ocean).items():
+        if not m.any():
+            continue
+        rows = []
+        for k in range(1, k_max + 1):
+            tgt, e, d = a[k][0, I_SIC], ens[:, k, I_SIC], drift[k][I_SIC]
+            rows.append({"n": int(m.sum()), "dSIC_tgt": float((tgt - a[0][0, I_SIC])[m].mean()),
+                         "bias": float((e.mean(0) - tgt)[m].mean()), "drift_bias": float((d - tgt)[m].mean()),
+                         "spread": float(e.std(0)[m].mean()) if members > 1 else float("nan"),
+                         "tgt_p15": float((tgt > 0.15)[m].float().mean()), "p15": float((e > 0.15).float().mean(0)[m].mean()),
+                         "drift_p15": float((d > 0.15)[m].float().mean()),
+                         "tgt_p90": float((tgt > 0.9)[m].float().mean()), "p90": float((e > 0.9).float().mean(0)[m].mean()),
+                         "drift_p90": float((d > 0.9)[m].float().mean())})
+        out[name] = rows
+    return out
+
+
 def main():
     from croscim import data as D
     from croscim import grid as g
@@ -134,6 +174,7 @@ def main():
     ap.add_argument("--w", type=float, nargs="+", default=[0.0, 1.0])
     ap.add_argument("--analysis-steps", type=int, default=20)
     ap.add_argument("--n-steps", type=int, default=None, help="N1 sampler steps (default: checkpoint)")
+    ap.add_argument("--chain", type=int, default=0, help="also K chained steps from A_t (0: none)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -145,10 +186,11 @@ def main():
     omega_c = g.restrict(omega_t, torch.ones_like(omega_t), g.factor("H", "C"))[0].numpy()
 
     acc = {}   # (w, class) -> list of rows
+    chain = {}  # (w, class) -> list (starts x seeds) of per-lead rows
     for start in args.start:
         t0 = D.to_day(start)
         iy0, ix0 = best_tile(args.root, t0, omega_c)
-        ds = D.CascadeDataset(args.root, [t0], omega_h, np.array([[iy0, ix0]]), train=False, horizon=args.days,
+        ds = D.CascadeDataset(args.root, [t0], omega_h, np.array([[iy0, ix0]]), train=False, horizon=max(args.days, args.chain),
                                 extra_forcing="toa" in n1.n0.forcing)
         raw = {k: v.to(dev) for k, v in torch.utils.data.default_collate([ds[0]]).items()}
         days = D.build_batch(raw)
@@ -159,6 +201,10 @@ def main():
                                      args.analysis_steps, n_steps)
                     for cls, row in res.items():
                         acc.setdefault(f"w{w:g}", {}).setdefault(cls, []).append(row)
+            for s in range(args.seeds if args.chain else 0):
+                res = chain_stats(n1, days, 7 * s + 1, args.members, w, args.analysis_steps, n_steps, args.chain)
+                for cls, rows in res.items():
+                    chain.setdefault(f"w{w:g}", {}).setdefault(cls, []).append(rows)
         print(f"{start}: tile ({iy0}, {ix0}) done", flush=True)
 
     res = {w: {cls: {k: float(np.nanmean([r[k] for r in rows])) for k in rows[0]} for cls, rows in d.items()}
@@ -175,6 +221,19 @@ def main():
                   + f"{r['bounded_spread_SIT']:10.4f}{r['raw_below0_SIT']:8.3f}")
     with open(os.path.join(args.out, "one_step_bias.json"), "w") as f:
         json.dump(res, f, indent=1)
+    if chain:
+        ch = {w: {cls: [{key: float(np.nanmean([r[k][key] for r in runs])) for key in runs[0][k]}
+                        for k in range(args.chain)] for cls, runs in d.items()} for w, d in chain.items()}
+        for w, d in ch.items():
+            print(f"\n== {w}: {args.chain} chained steps from A_t vs A_t+k, SIC (classes of A_t)")
+            print(f"{'cls':8s}{'k':>3s}{'dSIC_tgt':>9s}{'bias':>8s}{'drift':>8s}{'sprd':>7s}"
+                  f"{'tgt_p15':>8s}{'p15':>7s}{'dr_p15':>7s}{'tgt_p90':>8s}{'p90':>7s}{'dr_p90':>7s}")
+            for cls, rows in d.items():
+                for k, r in enumerate(rows, 1):
+                    print(f"{cls:8s}{k:3d}{r['dSIC_tgt']:+9.4f}{r['bias']:+8.4f}{r['drift_bias']:+8.4f}{r['spread']:7.3f}"
+                          f"{r['tgt_p15']:8.3f}{r['p15']:7.3f}{r['drift_p15']:7.3f}{r['tgt_p90']:8.3f}{r['p90']:7.3f}{r['drift_p90']:7.3f}")
+        with open(os.path.join(args.out, "chain.json"), "w") as f:
+            json.dump(ch, f, indent=1)
 
 
 if __name__ == "__main__":

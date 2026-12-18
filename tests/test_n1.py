@@ -375,6 +375,9 @@ def test_one_step_bias_script(days):
     for v in ("bounded", "raw_clip"):
         assert 0 <= r[f"{v}_p15"] <= 1 and 0 <= r[f"{v}_p90"] <= r[f"{v}_p15"]
     assert 0 <= r["tgt_p90"] <= r["tgt_p15"] <= 1
+    from one_step_bias import chain_stats
+    ch = chain_stats(n1n, days, seed=3, members=2, w=0.0, ana_steps=1, n_steps=1, k_max=2)
+    assert len(ch["all"]) == 2 and all(0 <= r["p90"] <= r["p15"] <= 1 and r["spread"] >= 0 for r in ch["all"])
 
 
 def test_n1o_dense_increment_targets(days):
