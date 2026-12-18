@@ -360,6 +360,17 @@ class LitCascadeN1(pl.LightningModule):
         std = torch.cat([self.nrm.z_std, torch.ones_like(self.lo[:, N_Z:])], 1)
         return phys / std / (self.inc_sc() if self.hparams.increment else 1.0)
 
+    def temp_scale(self, temp: float, temp_vars=None) -> Tensor | None:
+        """Initial-noise scale of the sampler: temp on the Z channels in temp_vars
+        (None: all Z), 1 on psi; None when temp = 1."""
+        if temp == 1.0:
+            return None
+        t = torch.ones(1, self.lo.shape[1], 1, 1, device=self.lo.device)
+        for i, name in enumerate(Z_NAMES):
+            if temp_vars is None or name in temp_vars:
+                t[:, i] = temp
+        return t
+
     def tobit_censor(self) -> Tensor | None:
         """Channels censored by tobit (tobit_vars; None: all): [1, N_Z + d_psi, 1, 1] bool."""
         tv = self.hparams.get("tobit_vars")
@@ -468,11 +479,16 @@ class LitCascadeN1(pl.LightningModule):
 
     @torch.no_grad()
     def step(self, nets: N1Nets, b: dict, z: Tensor, psi: Tensor, keep: dict, n_steps: int,
-             w: float = 1.0, generator=None, bounded: bool = True) -> tuple[Tensor, Tensor]:
+             w: float = 1.0, generator=None, bounded: bool = True, temp: float = 1.0,
+             temp_vars=None) -> tuple[Tensor, Tensor]:
         """One transition step (physical z, latent psi), with guidance weight w
         on the observations (w = 0: free simulation, w = 1: assimilation).
         bounded=False: sampler without the censoring of the one-step
-        prediction (the caller clips afterwards, e.g. rollout's Pi_S)."""
+        prediction (the caller clips afterwards, e.g. rollout's Pi_S).
+        temp: sampling temperature, scale of the initial noise of the Z
+        channels in temp_vars (None: all Z; psi keeps 1). Inference only
+        (N1v: the member spread grows ~sqrt(k) in rollouts, and the bounds turn
+        it into a drift of the mean: ice next to the edge, July pack loss)."""
         base = self.base(b, z, psi)
         cond, valid = self.cond(nets, b, z, psi, keep, base)
         cond_null = self.cond(nets, b, z, psi, {**keep, "h": torch.zeros_like(keep["h"])}, base)[0] if w != 1.0 else None
@@ -482,7 +498,8 @@ class LitCascadeN1(pl.LightningModule):
             lo, hi = (lo - base) / sc, (hi - base) / sc
         if not bounded:
             lo = hi = None
-        zn = nets.gen.sample(cond, valid, n_steps, lo=lo, hi=hi, cond_null=cond_null, w=w, generator=generator)
+        zn = nets.gen.sample(cond, valid, n_steps, lo=lo, hi=hi, cond_null=cond_null, w=w, generator=generator,
+                             temp=self.temp_scale(temp, temp_vars))
         if self.hparams.increment:
             zn = base + zn * sc
         z = self.nrm.z_inv(zn[:, :N_Z])

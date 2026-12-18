@@ -113,10 +113,14 @@ class Generator(nn.Module):
     def sample(self, cond: Tensor, valid: Tensor, n_steps: int, proj: Proj = None,
                lo: Optional[Tensor] = None, hi: Optional[Tensor] = None,
                cond_null: Optional[Tensor] = None, w: float = 1.0,
-               generator: Optional[torch.Generator] = None) -> Tensor:
-        """Heun sample; `generator` fixes the initial noise (paired noise)."""
+               generator: Optional[torch.Generator] = None, temp=None) -> Tensor:
+        """Heun sample; `generator` fixes the initial noise (paired noise).
+        temp (float or tensor broadcast on [B, n_state, H, W], None: 1): scale of
+        the initial noise (sampling temperature; < 1 narrows the law)."""
         shape = (cond.shape[0], self.n_state, *cond.shape[-2:])
         eps = torch.randn(shape, generator=generator, device=cond.device, dtype=cond.dtype)
+        if temp is not None:
+            eps = eps * (temp.to(eps.dtype) if torch.is_tensor(temp) else temp)
         if proj is not None:
             eps = proj(eps)
         bounds = (lo, hi) if lo is not None else None

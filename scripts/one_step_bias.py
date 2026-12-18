@@ -124,14 +124,15 @@ def pair_stats(n1, b0: dict, b1: dict, seed: int, members: int, w: float, ana_st
 
 
 @torch.no_grad()
-def chain_stats(n1, days: list, seed: int, members: int, w: float, ana_steps: int, n_steps: int, k_max: int) -> dict:
+def chain_stats(n1, days: list, seed: int, members: int, w: float, ana_steps: int, n_steps: int, k_max: int,
+                temp: float = 1.0, temp_vars=None) -> dict:
     """K chained steps from A_t: per class of A_t, per lead, model and drift-only vs A_t+k."""
     dev = days[0]["omega_c"].device
     ana = [n1.analysis(b, ana_steps, torch.Generator(dev).manual_seed(seed)) for b in days[:k_max + 1]]
     a = [project_s(z.float()) for z, _ in ana]
     psi0 = ana[0][1]
     ens = torch.stack([rollout(n1, days, k_max, w=w, seed=10_007 * seed + s, z0=a[0], psi0=psi0,
-                               sampler_steps=n_steps)[0][0]
+                               sampler_steps=n_steps, temp=temp, temp_vars=temp_vars)[0][0]
                        for s in range(members)])                        # [M, K + 1, N_Z, H, W]
     zd, psi, drift = a[0], psi0, [a[0][0]]
     for k in range(1, k_max + 1):
@@ -175,6 +176,8 @@ def main():
     ap.add_argument("--analysis-steps", type=int, default=20)
     ap.add_argument("--n-steps", type=int, default=None, help="N1 sampler steps (default: checkpoint)")
     ap.add_argument("--chain", type=int, default=0, help="also K chained steps from A_t (0: none)")
+    ap.add_argument("--temp", type=float, default=1.0, help="sampling temperature of the chained steps")
+    ap.add_argument("--temp-vars", nargs="+", default=None, help="Z channels it applies to (default: all)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -202,7 +205,8 @@ def main():
                     for cls, row in res.items():
                         acc.setdefault(f"w{w:g}", {}).setdefault(cls, []).append(row)
             for s in range(args.seeds if args.chain else 0):
-                res = chain_stats(n1, days, 7 * s + 1, args.members, w, args.analysis_steps, n_steps, args.chain)
+                res = chain_stats(n1, days, 7 * s + 1, args.members, w, args.analysis_steps, n_steps, args.chain,
+                                  args.temp, args.temp_vars)
                 for cls, rows in res.items():
                     chain.setdefault(f"w{w:g}", {}).setdefault(cls, []).append(rows)
         print(f"{start}: tile ({iy0}, {ix0}) done", flush=True)

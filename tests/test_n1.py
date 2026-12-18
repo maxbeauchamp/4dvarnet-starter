@@ -604,3 +604,21 @@ def test_n1v_lambda_sic_weights_only_sic(days, monkeypatch):
     o1, o3 = x_loss(1.0), x_loss(3.0)
     assert torch.isclose(o3["X_k1"] / o1["X_k1"], torch.tensor(4.0 / 3))
     assert torch.isclose(o3["S_k1"], o1["S_k1"])
+
+
+
+def test_sampling_temperature(days):
+    from croscim.rollout import rollout
+    torch.manual_seed(0)
+    n1 = LitCascadeN1(n0=make_model(), swin=TINY, k_max=2, n_steps=1, push_steps=1, n_members=2,
+                      increment=True, inc_scale=0.2, tobit=True)
+    assert n1.temp_scale(1.0) is None
+    t = n1.temp_scale(0.5, ["SIC"])
+    assert t[0, Z_NAMES.index("SIC"), 0, 0] == 0.5 and t.sum() == t.numel() - 0.5
+    z0, psi0 = n1.analysis(days[0], 1, torch.Generator("cpu").manual_seed(0))
+    run = lambda seed, **k: rollout(n1, days, 2, w=0.0, seed=seed, sampler_steps=1, z0=z0, psi0=psi0, **k)[0]
+    assert torch.equal(run(1), run(1, temp=1.0))
+    # same initial state: the member spread of SIC at step 1 shrinks with the temperature
+    # (psi keeps its noise and enters the joint velocity, so temp = 0 is not exactly deterministic)
+    spread = lambda **k: torch.stack([run(s, **k)[:, 1, 0] for s in range(6)]).std(0).mean()
+    assert spread(temp=0.2) < 0.7 * spread()
