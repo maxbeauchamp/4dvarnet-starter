@@ -12,7 +12,12 @@ three variants:
 Printed per class of A_t (SIC: ow < 0.15 < edge < 0.9 < pack; SIT among ice
 (SIC > 0.15): thin < 0.3 < mid < 1.5 < thick m), over the ocean: the mean of
 (ensemble mean - A_t+1) for SIC and SIT, the ensemble spread, the share of raw
-values below 0, and the target change A_t+1 - A_t.
+values below 0, and the target change A_t+1 - A_t. Class ow_near: open water
+next to the ice (one C pixel from SIC > 0.15). Threshold shares (N1v: the
+forecast extent grows in every season, the pack SIC falls in July rollouts):
+p15 / p90 = share of member values with SIC > 0.15 / > 0.9, against the same
+share in A_t+1 (tgt_p15 / tgt_p90); with members > 1 a member is a sample, so
+a share above the target means speckle created by the step.
 
 Reading: raw unbiased, raw_clip / bounded biased up -> rectification at the
 bound (clipping a too wide law); raw already biased -> the learnt conditional
@@ -31,6 +36,7 @@ import sys
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.append(REPO)
@@ -65,7 +71,8 @@ def one_step(n1, b: dict, z, psi, keep: dict, n_steps: int, w: float, generator,
 def classes(a0, ocean) -> dict:
     sic, sit = a0[0, I_SIC], a0[0, I_SIT]
     ice = ocean & (sic > 0.15)
-    return {"all": ocean, "ow": ocean & (sic < 0.15), "edge": ice & (sic <= 0.9), "pack": ocean & (sic > 0.9),
+    near = F.max_pool2d(ice[None, None].float(), 3, 1, 1)[0, 0] > 0
+    return {"all": ocean, "ow": ocean & (sic < 0.15), "ow_near": ocean & (sic < 0.15) & near, "edge": ice & (sic <= 0.9), "pack": ocean & (sic > 0.9),
             "thin": ice & (sit < 0.3), "mid": ice & (sit >= 0.3) & (sit < 1.5), "thick": ice & (sit >= 1.5)}
 
 
@@ -92,9 +99,14 @@ def pair_stats(n1, b0: dict, b1: dict, seed: int, members: int, w: float, ana_st
         if not m.any():
             continue
         row = {"n": int(m.sum()),
-               "dSIC_tgt": float((a1 - a0)[0, I_SIC][m].mean()), "dSIT_tgt": float((a1 - a0)[0, I_SIT][m].mean())}
+               "dSIC_tgt": float((a1 - a0)[0, I_SIC][m].mean()), "dSIT_tgt": float((a1 - a0)[0, I_SIT][m].mean()),
+               "tgt_p15": float((a1[0, I_SIC] > 0.15)[m].float().mean()),
+               "tgt_p90": float((a1[0, I_SIC] > 0.9)[m].float().mean())}
         for v, e in ens.items():
             e = torch.cat(e)                                             # [M, N_Z, H, W]
+            if v != "raw":
+                row[f"{v}_p15"] = float((e[:, I_SIC] > 0.15).float().mean(0)[m].mean())
+                row[f"{v}_p90"] = float((e[:, I_SIC] > 0.9).float().mean(0)[m].mean())
             for c, var in ((I_SIC, "SIC"), (I_SIT, "SIT")):
                 row[f"{v}_bias_{var}"] = float((e[:, c].mean(0) - a1[0, c])[m].mean())
                 row[f"{v}_spread_{var}"] = float(e[:, c].std(0)[m].mean()) if members > 1 else float("nan")

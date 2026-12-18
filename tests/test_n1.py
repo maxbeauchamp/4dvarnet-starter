@@ -372,6 +372,9 @@ def test_one_step_bias_script(days):
     r = res["all"]
     assert all(f"{v}_bias_SIT" in r for v in VARIANTS) and 0 <= r["raw_below0_SIT"] <= 1
     assert r["raw_clip_spread_SIC"] >= 0 and r["n"] > 0
+    for v in ("bounded", "raw_clip"):
+        assert 0 <= r[f"{v}_p15"] <= 1 and 0 <= r[f"{v}_p90"] <= r[f"{v}_p15"]
+    assert 0 <= r["tgt_p90"] <= r["tgt_p15"] <= 1
 
 
 def test_n1o_dense_increment_targets(days):
